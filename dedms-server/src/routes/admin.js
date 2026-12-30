@@ -1,0 +1,148 @@
+/* Administration: user accounts, what each role may do, system settings, and the audit log.
+     GET   /api/users                        POST /api/users              PATCH /api/users/:id
+     POST  /api/users/:id/reset-password
+     GET   /api/permissions                  PUT  /api/permissions/:role/:perm
+     GET   /api/settings                     PUT  /api/settings/:key
+     GET   /api/audit                        GET  /api/audit/actions */
+import { Router } from 'express';
+import { endAllSessions, hashPassword, publicUser, requirePerm, temporaryPassword } from '../auth.js';
+import { PERMS } from '../schema.js';
+import { Invalid, audit, choice, email, flag, paging, text, whole } from '../util.js';
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const ROLE_NAME = { super: 'Super Administrator', admin: 'Administrator / Uploader', viewer: 'Viewer' };
+
+export function adminRoutes({ db }) {
+  const router = Router();
+  const userById = (id) => db.get('SELECT * FROM users WHERE id = ?', Number(id)) || (() => { throw fail(404, 'No such user'); })();
+  const department = (value) => {
+    if (!value) return '';
+    if (!db.get('SELECT 1 AS x FROM departments WHERE code = ?', value)) throw new Invalid('That department is not in Masters');
+    return value;
+  };
+  const otherSupers = (id) => db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'super' AND active = 1 AND id <> ?", id).n;
+
+  /* ── Users ── */
+  router.get('/users', requirePerm('users'), (req, res) => {
+    res.json(db.all('SELECT * FROM users ORDER BY name').map((u) => publicUser(db, u)));
+  });
+
+  router.post('/users', requirePerm('users'), async (req, res) => {
+    const values = {
+      name: text(req.body.name, 'Full name', { max: 120 }), email: email(req.body.email),
+      role: choice(req.body.role, 'Role', Object.keys(ROLE_NAME)), dept: department(req.body.dept), mfa: flag(req.body.mfa),
+    };
+    if (db.get('SELECT 1 AS x FROM users WHERE email = ?', values.email)) throw fail(409, `${values.email} already has an account`);
+    const password = temporaryPassword();
+    const { lastInsertRowid } = db.run('INSERT INTO users (name, email, role, dept, mfa, password_hash) VALUES (?, ?, ?, ?, ?, ?)',
+      values.name, values.email, values.role, values.dept, values.mfa, await hashPassword(password));
+    audit(db, req, 'User change', { target: `user:${lastInsertRowid}`, detail: `Created user ${values.email} (${ROLE_NAME[values.role]})` });
+    // The temporary password is shown to the administrator once, to pass on. It is not stored in readable form.
+    res.status(201).json({ user: publicUser(db, userById(lastInsertRowid)), temporaryPassword: password });
+  });
+
+  router.patch('/users/:id', requirePerm('users'), (req, res) => {
+    const user = userById(req.params.id);
+    const b = req.body;
+    const next = {
+      name: 'name' in b ? text(b.name, 'Full name', { max: 120 }) : user.name,
+      email: 'email' in b ? email(b.email) : user.email,
+      role: 'role' in b ? choice(b.role, 'Role', Object.keys(ROLE_NAME)) : user.role,
+      dept: 'dept' in b ? department(b.dept) : user.dept,
+      mfa: 'mfa' in b ? flag(b.mfa) : user.mfa,
+      active: 'active' in b ? flag(b.active) : user.active,
+    };
+    if (user.id === req.user.id && (next.active !== 1 || next.role !== user.role)) throw fail(403, 'You cannot deactivate your own account or change your own role');
+    if (user.role === 'super' && user.active === 1 && (next.role !== 'super' || next.active !== 1) && otherSupers(user.id) === 0) {
+      throw fail(409, 'This is the only Super Administrator. Make another one first.');
+    }
+    if (next.email !== user.email.toLowerCase() && db.get('SELECT 1 AS x FROM users WHERE email = ? AND id <> ?', next.email, user.id)) {
+      throw fail(409, `${next.email} already has an account`);
+    }
+    db.run('UPDATE users SET name = ?, email = ?, role = ?, dept = ?, mfa = ?, active = ? WHERE id = ?',
+      next.name, next.email, next.role, next.dept, next.mfa, next.active, user.id);
+    // A change of role or a deactivation takes effect at once, not at the next sign-in.
+    if (next.active !== 1 || next.role !== user.role) endAllSessions(db, user.id);
+    const what = next.active !== user.active ? (next.active ? 'Activated' : 'Deactivated') : 'Edited';
+    audit(db, req, 'User change', { target: `user:${user.id}`, detail: `${what} user ${next.email} (${ROLE_NAME[next.role]})` });
+    res.json(publicUser(db, userById(user.id)));
+  });
+
+  router.post('/users/:id/reset-password', requirePerm('users'), async (req, res) => {
+    const user = userById(req.params.id);
+    const password = temporaryPassword();
+    db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', await hashPassword(password), user.id);
+    endAllSessions(db, user.id);
+    audit(db, req, 'User change', { target: `user:${user.id}`, detail: `Reset password for ${user.email}` });
+    res.json({ temporaryPassword: password });
+  });
+
+  /* ── What each role may do ── */
+  const matrix = () => {
+    const rows = db.all('SELECT role, perm, allowed FROM role_permissions');
+    return Object.fromEntries(Object.keys(ROLE_NAME).map((role) => [role, Object.fromEntries(PERMS.map((perm) => [
+      perm, role === 'super' || rows.some((r) => r.role === role && r.perm === perm && r.allowed === 1),
+    ]))]));
+  };
+  router.get('/permissions', requirePerm('users'), (req, res) => res.json(matrix()));
+
+  router.put('/permissions/:role/:perm', requirePerm('users'), (req, res) => {
+    const role = choice(req.params.role, 'Role', ['admin', 'viewer']);          // Super Administrator always has everything
+    const perm = choice(req.params.perm, 'Permission', PERMS);
+    const allowed = flag(req.body.allowed);
+    db.run('INSERT INTO role_permissions (role, perm, allowed) VALUES (?, ?, ?) ON CONFLICT(role, perm) DO UPDATE SET allowed = excluded.allowed', role, perm, allowed);
+    audit(db, req, 'Permission change', { detail: `${ROLE_NAME[role]}: ${perm} ${allowed ? 'allowed' : 'removed'}` });
+    res.json(matrix());
+  });
+
+  /* ── Settings ── */
+  const SETTINGS = {
+    security: (b) => ({
+      minLen: whole(b.minLen, 'Minimum password length', { min: 8, max: 64 }), mixed: Boolean(flag(b.mixed)),
+      expiryDays: whole(b.expiryDays, 'Password expiry', { max: 3650 }), lockout: whole(b.lockout, 'Failed attempts before lock', { min: 3, max: 20 }),
+      lockMinutes: whole(b.lockMinutes ?? 15, 'Lock duration', { min: 1, max: 1440 }),
+      mfa: choice(b.mfa, 'Multi-factor authentication', ['off', 'super', 'staff', 'all']), sessionMin: whole(b.sessionMin, 'Session timeout', { min: 5, max: 720 }),
+    }),
+    storage: (b) => ({ mode: choice(b.mode, 'Storage', ['onprem', 'cloud', 'hybrid']), capacityGB: whole(b.capacityGB, 'Capacity', { min: 1, max: 1000000 }) }),
+    backup: (b) => {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.time))) throw new Invalid('Backup time must look like 23:00');
+      return { time: b.time, keepDaily: whole(b.keepDaily, 'Daily backups kept', { min: 1, max: 3650 }), keepMonthly: whole(b.keepMonthly, 'Monthly backups kept', { min: 0, max: 600 }) };
+    },
+  };
+  router.get('/settings', requirePerm('storage'), (req, res) => {
+    res.json(Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, db.setting(key)])));
+  });
+  router.put('/settings/:key', requirePerm('storage'), (req, res) => {
+    const read = SETTINGS[req.params.key];
+    if (!read) throw fail(404, 'Not found');
+    const value = read(req.body);
+    db.run('UPDATE settings SET value = ? WHERE key = ?', JSON.stringify(value), req.params.key);
+    audit(db, req, 'Settings change', { detail: `${req.params.key} settings updated` });
+    res.json(value);
+  });
+
+  /* ── Audit log (read only) ── */
+  router.get('/audit', requirePerm('audit'), (req, res) => {
+    const { size, page, offset } = paging(req.query, 20);
+    const where = [];
+    const params = [];
+    if (req.query.user === 'system') where.push('a.user_id IS NULL');
+    else if (req.query.user) { where.push('a.user_id = ?'); params.push(Number(req.query.user) || 0); }
+    if (req.query.action) { where.push('a.action = ?'); params.push(String(req.query.action)); }
+    if (req.query.target) { where.push('a.target = ?'); params.push(String(req.query.target)); }
+    const days = Number(req.query.days);
+    if (days > 0) { where.push('a.at >= ?'); params.push(new Date(Date.now() - days * 864e5).toISOString()); }
+    const sql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    res.json({
+      total: db.get(`SELECT COUNT(*) AS n FROM audit a ${sql}`, ...params).n,
+      page, size,
+      entries: db.all(`SELECT a.id, a.at, a.user_id AS userId, a.actor, a.action, a.target, a.detail, a.ip, u.name, u.role
+                       FROM audit a LEFT JOIN users u ON u.id = a.user_id ${sql} ORDER BY a.id DESC LIMIT ? OFFSET ?`, ...params, size, offset),
+    });
+  });
+  router.get('/audit/actions', requirePerm('audit'), (req, res) => {
+    res.json(db.all('SELECT DISTINCT action FROM audit ORDER BY action').map((r) => r.action));
+  });
+
+  return router;
+}
