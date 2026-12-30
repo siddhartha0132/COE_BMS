@@ -8,6 +8,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Search from './pages/Search';
 import DocumentView from './pages/DocumentView';
+import StudentFile from './pages/StudentFile';
 import Upload from './pages/Upload';
 import Approvals from './pages/Approvals';
 import Reports from './pages/Reports';
@@ -57,6 +58,7 @@ export default function App() {
               <Route path="dashboard" element={<Guard perm="reports"><Dashboard /></Guard>} />
               <Route path="search" element={<Guard perm="search"><Search /></Guard>} />
               <Route path="doc/:id" element={<Guard perm="search"><DocumentView /></Guard>} />
+              <Route path="student/:usn" element={<Guard perm="search"><StudentFile /></Guard>} />
               <Route path="upload" element={<Guard perm="upload"><Upload /></Guard>} />
               <Route path="approvals" element={<Guard perm="approve"><Approvals /></Guard>} />
               <Route path="reports" element={<Guard perm="reports"><Reports /></Guard>} />

@@ -61,7 +61,7 @@ export default function Layout() {
           <div className="navlinks">
             {NAV.filter((n) => can(n.perm)).map((n) => (
               <NavLink key={n.to} to={'/' + n.to}
-                className={({ isActive }) => 'navlink' + (isActive || (n.to === 'search' && pathname.startsWith('/doc/')) ? ' active' : '')}>
+                className={({ isActive }) => 'navlink' + (isActive || (n.to === 'search' && /^\/(doc|student)\//.test(pathname)) ? ' active' : '')}>
                 {n.label}
                 {n.to === 'approvals' && pending > 0 && <span className="navcount">{pending}</span>}
               </NavLink>

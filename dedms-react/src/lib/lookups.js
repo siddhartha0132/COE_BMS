@@ -49,6 +49,10 @@ export function needsEmailCode(user) {
   const policy = db.settings.security.mfa;
   return Boolean(user.mfa) || policy === 'all' || (policy === 'staff' && user.role !== 'viewer') || (policy === 'super' && user.role === 'super');
 }
+export const studentByUsn = (usn) => {
+  const wanted = String(usn || '').trim().toUpperCase();
+  return db.students.find((s) => s.usn === wanted);
+};
 export const docById = (id) => db.docs.find((d) => d.id === id && d.status !== 'Deleted');
 
 /* ── Metadata fields ──

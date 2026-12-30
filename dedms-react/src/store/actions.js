@@ -27,9 +27,10 @@ export function adminChange(userId, action, detail, change) {
 }
 
 export function approveDocs(ids, userId) {
+  const wanted = new Set(ids);
   mutate((d) => {
     d.docs.forEach((doc) => {
-      if (!ids.includes(doc.id) || doc.status !== 'Pending') return;
+      if (!wanted.has(doc.id) || doc.status !== 'Pending') return;
       doc.status = 'Approved'; doc.approvedBy = userId; doc.approvedAt = new Date(); doc.rejectReason = '';
       audit(d, userId, 'Approve', doc.id);
     });

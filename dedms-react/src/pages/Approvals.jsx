@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon';
 import FormModal from '../components/FormModal';
-import { DocWhat, DocWho, Empty, PageHead, Tabs } from '../components/ui';
+import { DocWhat, DocWho, Empty, PageHead, Pager, StatusBadge, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
@@ -11,6 +11,7 @@ import { deptOf, userOf } from '../lib/lookups';
 import { count, dmy, dtm } from '../lib/format';
 
 const TABS = ['pending', 'approved', 'rejected'];
+const PAGE_SIZE = 25;
 
 export default function Approvals() {
   const db = useDB();
@@ -20,11 +21,14 @@ export default function Approvals() {
   const tab = TABS.includes(params.get('tab')) ? params.get('tab') : 'pending';
   const [picked, setPicked] = useState(() => new Set());
   const [rejecting, setRejecting] = useState(null);
+  const [page, setPage] = useState(1);
 
   const pending = db.docs.filter((d) => d.status === 'Pending').sort((a, b) => a.uploaded - b.uploaded);
   const approved = db.docs.filter((d) => d.status === 'Approved' && d.approvedAt).sort((a, b) => b.approvedAt - a.approvedAt).slice(0, 25);
   const rejected = db.docs.filter((d) => d.status === 'Rejected').sort((a, b) => b.uploaded - a.uploaded);
   const chosen = pending.filter((d) => picked.has(d.id));
+  const current = Math.min(page, Math.max(1, Math.ceil(pending.length / PAGE_SIZE)));
+  const pendingRows = pending.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
 
   const toggle = (id, on) => setPicked((old) => { const next = new Set(old); if (on) next.add(id); else next.delete(id); return next; });
   const approveOne = (id) => { approveDocs([id], user.id); toggle(id, false); toast(`${id} approved. It is now visible in search.`, 'ok'); };
@@ -44,14 +48,14 @@ export default function Approvals() {
         <thead>
           <tr>
             <th className="c">
-              <input type="checkbox" aria-label="Select all" checked={chosen.length === pending.length}
+              <input type="checkbox" aria-label={`Select all ${pending.length} pending`} title={`Select all ${pending.length} pending`} checked={chosen.length === pending.length}
                 onChange={(e) => setPicked(new Set(e.target.checked ? pending.map((d) => d.id) : []))} />
             </th>
-            <th>Document</th><th>Student / title</th><th>Dept</th><th>Uploaded by</th><th>Uploaded</th><th className="num">OCR</th><th />
+            <th>Document</th><th>Student / title</th><th>Dept</th><th>Uploaded by</th><th>Uploaded</th><th>Cross-check</th><th className="num">OCR</th><th />
           </tr>
         </thead>
         <tbody>
-          {pending.map((d) => (
+          {pendingRows.map((d) => (
             <tr key={d.id}>
               <td className="c"><input type="checkbox" aria-label={'Select ' + d.id} checked={picked.has(d.id)} onChange={(e) => toggle(d.id, e.target.checked)} /></td>
               <td><DocWhat doc={d} /></td>
@@ -59,6 +63,11 @@ export default function Approvals() {
               <td>{dept(d)}</td>
               <td>{userOf(d.by).name}</td>
               <td className="tnum">{dtm(d.uploaded)}</td>
+              <td>
+                {d.xcheck === 'Verified' && <StatusBadge status="Approved" label="Verified" />}
+                {d.xcheck && d.xcheck !== 'Verified' && <span className="badge badge-warn badge-plain">{d.xcheck}</span>}
+                {!d.xcheck && '–'}
+              </td>
               <td className="num tnum">
                 {d.conf > 0 && d.conf < 88 && <><span className="badge badge-warn badge-plain" title="Low OCR confidence: check the details against the scan">Low</span>{' '}</>}
                 {d.conf ? d.conf + '%' : '–'}
@@ -121,7 +130,12 @@ export default function Approvals() {
       <Tabs value={tab} onChange={(t) => setParams(t === 'pending' ? {} : { tab: t })}
         items={[['pending', 'Pending', pending.length], ['approved', 'Recently approved'], ['rejected', 'Rejected', rejected.length]]} />
       <div className="tabpanel">
-        {table ? <div className="tablewrap">{table}</div> : (
+        {table ? (
+          <>
+            <div className="tablewrap">{table}</div>
+            {tab === 'pending' && <Pager total={pending.length} page={current} size={PAGE_SIZE} onPage={(p) => { setPage(p); window.scrollTo(0, 0); }} />}
+          </>
+        ) : (
           <Empty title={tab === 'pending' ? 'Nothing is waiting for approval' : 'Nothing to show'}>
             {tab === 'pending' && <p>New uploads will appear here.</p>}
           </Empty>

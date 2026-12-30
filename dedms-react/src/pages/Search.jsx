@@ -3,8 +3,9 @@ import Icon from '../components/Icon';
 import { DocWhat, DocWho, Empty, PageHead, Pager, StatusBadge } from '../components/ui';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { deptOf, isOn, progShort, typeByCode, typeOf } from '../lib/lookups';
-import { count, dmy, uniq } from '../lib/format';
+import { deptOf, isOn, progShort, studentByUsn, typeByCode, typeOf } from '../lib/lookups';
+import { semestersDue } from '../lib/students';
+import { count, dmy, num, uniq } from '../lib/format';
 
 const PAGE_SIZE = 15;
 const CORE_FILTERS = ['kw', 'name', 'usn', 'dept', 'prog', 'batch', 'sem', 'type', 'ay', 'status'];
@@ -67,7 +68,11 @@ function SelectFilter({ name, label, value, options }) {
   );
 }
 
-/** Filters, sort order and page number all live in the URL, so a search can be bookmarked and the back button works. */
+/**
+ * Two views of the same search: one row per document, or one row per student (their file).
+ * Filters, view, sort order and page number all live in the URL, so a search can be bookmarked
+ * and the back button works.
+ */
 export default function Search() {
   const db = useDB();
   const { can, visibleDocs } = useSession();
@@ -80,6 +85,7 @@ export default function Search() {
   filterKeys.forEach((k) => { if (params.get(k)) q[k] = params.get(k); });
   const active = Object.keys(q);
 
+  const view = params.get('view') === 'students' ? 'students' : 'docs';
   const sortKey = SORT_VALUE[params.get('sort')] ? params.get('sort') : 'uploaded';
   const dir = params.get('dir') ? (params.get('dir') === 'asc' ? 1 : -1) : sortKey === 'uploaded' ? -1 : 1;
   const staff = can('upload') || can('approve');
@@ -91,13 +97,38 @@ export default function Search() {
     const y = value(b);
     return (x < y ? -1 : x > y ? 1 : 0) * dir || b.uploaded - a.uploaded;
   });
-  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
-  const page = Math.min(pages, Math.max(1, Number(params.get('page')) || 1));
-  const rows = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const go = (nextQ, { sort = sortKey, d = dir, p = 1 } = {}) => {
+  // Student view: one row per student, with how many of the matching documents are theirs.
+  const groups = [];
+  if (view === 'students') {
+    const byUsn = new Map();
+    list.forEach((d) => {
+      if (!d.usn) return;
+      let g = byUsn.get(d.usn);
+      if (!g) { g = { usn: d.usn, name: d.name, dept: d.dept, batch: d.batch, docs: 0 }; byUsn.set(d.usn, g); groups.push(g); }
+      g.docs += 1;
+    });
+  }
+  const gradeCards = new Map();      // USN -> semesters with a grade card on file
+  if (view === 'students') {
+    all.forEach((d) => {
+      if (d.type !== 'GC' || !d.usn || !d.sem || d.status === 'Rejected') return;
+      if (!gradeCards.has(d.usn)) gradeCards.set(d.usn, new Set());
+      gradeCards.get(d.usn).add(d.sem);
+    });
+  }
+
+  const total = view === 'students' ? groups.length : list.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = Math.min(pages, Math.max(1, Number(params.get('page')) || 1));
+  const from = (page - 1) * PAGE_SIZE;
+  const rows = list.slice(from, from + PAGE_SIZE);
+  const studentRows = groups.slice(from, from + PAGE_SIZE);
+
+  const go = (nextQ, { sort = sortKey, d = dir, p = 1, v = view } = {}) => {
     const next = new URLSearchParams();
-    Object.entries(nextQ).forEach(([k, v]) => { if (v) next.set(k, v); });
+    Object.entries(nextQ).forEach(([k, val]) => { if (val) next.set(k, val); });
+    if (v !== 'docs') next.set('view', v);
     if (sort !== 'uploaded' || d !== -1) { next.set('sort', sort); next.set('dir', d > 0 ? 'asc' : 'desc'); }
     if (p > 1) next.set('page', String(p));
     setParams(next);
@@ -105,7 +136,7 @@ export default function Search() {
   const onSubmit = (e) => {
     e.preventDefault();
     const next = {};
-    new FormData(e.currentTarget).forEach((v, k) => { if (String(v).trim()) next[k] = String(v).trim(); });
+    new FormData(e.currentTarget).forEach((val, k) => { if (String(val).trim()) next[k] = String(val).trim(); });
     go(next);
   };
   const sortBy = (k) => go(q, { sort: k, d: sortKey === k ? -dir : k === 'uploaded' ? -1 : 1 });
@@ -132,6 +163,10 @@ export default function Search() {
   );
   const heads = [['type', 'Document'], ['who', 'Student / title'], ['dept', 'Dept'], ['prog', 'Program'], ['batch', 'Batch'], ['sem', 'Sem'], ['uploaded', 'Uploaded'],
     ...(staff ? [['status', 'Status']] : [])];
+
+  const summary = view === 'students'
+    ? <><strong>{count(groups.length, 'student')}</strong> with {active.length ? 'matching documents' : 'documents on file'}</>
+    : <><strong>{count(list.length, 'document')}</strong> {active.length ? (list.length === 1 ? 'matches' : 'match') + ' these filters' : staff ? 'in total, all statuses' : 'in the repository'}</>;
 
   return (
     <>
@@ -162,53 +197,84 @@ export default function Search() {
 
       <div className="card">
         <div className="resbar">
-          <span>
-            <strong>{count(list.length, 'document')}</strong>{' '}
-            {active.length ? (list.length === 1 ? 'matches' : 'match') + ' these filters' : staff ? 'in total, all statuses' : 'in the repository'}
-          </span>
-          <span className="chips">
-            {active.map((k) => (
-              <span className="chip" key={k}>
-                {labelOf(k)}: {valueOf(k, q[k])}
-                <button type="button" aria-label={'Remove filter ' + labelOf(k)} onClick={() => go(without(k))}><Icon name="x" /></button>
-              </span>
-            ))}
+          <span>{summary}</span>
+          <span className="resbar-right">
+            <span className="chips">
+              {active.map((k) => (
+                <span className="chip" key={k}>
+                  {labelOf(k)}: {valueOf(k, q[k])}
+                  <button type="button" aria-label={'Remove filter ' + labelOf(k)} onClick={() => go(without(k))}><Icon name="x" /></button>
+                </span>
+              ))}
+            </span>
+            <span className="seg" role="group" aria-label="View">
+              <button type="button" aria-pressed={view === 'docs'} onClick={() => go(q, { v: 'docs' })}>Documents</button>
+              <button type="button" aria-pressed={view === 'students'} onClick={() => go(q, { v: 'students' })}>Students</button>
+            </span>
           </span>
         </div>
 
-        {rows.length ? (
-          <>
-            <div className="tablewrap">
-              <table className="tbl">
-                <thead>
-                  <tr>{heads.map(([k, label]) => sortHead(k, label))}<th /></tr>
-                </thead>
-                <tbody>
-                  {rows.map((d) => (
-                    <tr key={d.id} className="click" tabIndex={0} onClick={() => navigate('/doc/' + d.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/doc/' + d.id); }}>
-                      <td><DocWhat doc={d} /></td>
-                      <td><DocWho doc={d} /></td>
-                      <td>{(deptOf(d.dept) || {}).short || 'All'}</td>
-                      <td>{progShort(d.prog) || '–'}</td>
-                      <td className="tnum">{d.batch || '–'}</td>
-                      <td className="tnum">{d.sem || '–'}</td>
-                      <td className="tnum">{dmy(d.uploaded)}</td>
-                      {staff && <td><StatusBadge status={d.status} /></td>}
-                      <td><span className="rowacts"><Link className="btn btn-sm btn-outline" to={'/doc/' + d.id} onClick={(e) => e.stopPropagation()}>View</Link></span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <Pager total={list.length} page={page} size={PAGE_SIZE} onPage={(p) => { go(q, { p }); window.scrollTo(0, 0); }} />
-          </>
-        ) : (
-          <Empty title="No documents match these filters">
-            <p>Check the USN or remove a filter and try again.</p>
-            <button type="button" className="btn btn-light" onClick={() => go({})}>Clear all filters</button>
-          </Empty>
+        {view === 'docs' && rows.length > 0 && (
+          <div className="tablewrap">
+            <table className="tbl">
+              <thead><tr>{heads.map(([k, label]) => sortHead(k, label))}<th /></tr></thead>
+              <tbody>
+                {rows.map((d) => (
+                  <tr key={d.id} className="click" tabIndex={0} onClick={() => navigate('/doc/' + d.id)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/doc/' + d.id); }}>
+                    <td><DocWhat doc={d} /></td>
+                    <td><DocWho doc={d} /></td>
+                    <td>{(deptOf(d.dept) || {}).short || 'All'}</td>
+                    <td>{progShort(d.prog) || '–'}</td>
+                    <td className="tnum">{d.batch || '–'}</td>
+                    <td className="tnum">{d.sem || '–'}</td>
+                    <td className="tnum">{dmy(d.uploaded)}</td>
+                    {staff && <td><StatusBadge status={d.status} /></td>}
+                    <td><span className="rowacts"><Link className="btn btn-sm btn-outline" to={'/doc/' + d.id} onClick={(e) => e.stopPropagation()}>View</Link></span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
+
+        {view === 'students' && studentRows.length > 0 && (
+          <div className="tablewrap">
+            <table className="tbl">
+              <thead><tr><th>Student</th><th>Email</th><th>Dept</th><th>Batch</th><th className="num">{active.length ? 'Matching documents' : 'Documents'}</th><th>Grade cards</th><th /></tr></thead>
+              <tbody>
+                {studentRows.map((g) => {
+                  const student = studentByUsn(g.usn);
+                  const due = student ? semestersDue(student) : 0;
+                  const have = student ? [...(gradeCards.get(g.usn) || [])].filter((sem) => sem <= due).length : 0;
+                  return (
+                    <tr key={g.usn} className="click" tabIndex={0} onClick={() => navigate('/student/' + g.usn)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/student/' + g.usn); }}>
+                      <td><strong>{student ? student.name : g.name}</strong><span className="sub mono">{g.usn}</span></td>
+                      <td>{student ? student.email : <span className="muted">not in the register</span>}</td>
+                      <td>{(deptOf(g.dept) || {}).short || '–'}</td>
+                      <td className="tnum">{g.batch || '–'}</td>
+                      <td className="num">{num(g.docs)}</td>
+                      <td>
+                        {due > 0 ? <>{have} of {due}{have < due && <>{' '}<span className="badge badge-warn badge-plain">{due - have} {staff ? 'missing' : 'not available'}</span></>}</> : '–'}
+                      </td>
+                      <td><span className="rowacts"><Link className="btn btn-sm btn-outline" to={'/student/' + g.usn} onClick={(e) => e.stopPropagation()}>Open file</Link></span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {total > 0
+          ? <Pager total={total} page={page} size={PAGE_SIZE} onPage={(p) => { go(q, { p }); window.scrollTo(0, 0); }} />
+          : (
+            <Empty title={view === 'students' ? 'No students match these filters' : 'No documents match these filters'}>
+              <p>Check the USN or remove a filter and try again.</p>
+              <button type="button" className="btn btn-light" onClick={() => go({})}>Clear all filters</button>
+            </Empty>
+          )}
       </div>
     </>
   );

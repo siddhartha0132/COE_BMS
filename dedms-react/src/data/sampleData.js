@@ -41,23 +41,25 @@ export function createDB() {
     {code: 'PHD', short: 'Ph.D.', name: 'Doctoral (Ph.D.)', sems: 0, active: true}
   ];
   // link: student = one student's document · group = a department/batch document · wide = college-wide
+  // samples: example scans of this type's layout, used to teach the reader what the format looks like
   var docTypes = [
-    {code: 'PDC', name: 'Provisional Degree Certificate', link: 'student', active: true},
-    {code: 'DC', name: 'Degree Certificate', link: 'student', active: true},
-    {code: 'GC', name: 'Grade Card', link: 'student', active: true},
-    {code: 'MC', name: 'Marks Card', link: 'student', active: true},
-    {code: 'SR', name: 'Student Record', link: 'student', active: true},
-    {code: 'RS', name: 'Semester Result Sheet', link: 'group', active: true},
-    {code: 'CIR', name: 'Examination Circular', link: 'wide', active: true}
+    {code: 'PDC', name: 'Provisional Degree Certificate', link: 'student', samples: 6, active: true},
+    {code: 'DC', name: 'Degree Certificate', link: 'student', samples: 6, active: true},
+    {code: 'GC', name: 'Grade Card', link: 'student', samples: 12, active: true},
+    {code: 'MC', name: 'Marks Card', link: 'student', samples: 8, active: true},
+    {code: 'SR', name: 'Student Record', link: 'student', samples: 2, active: true},
+    {code: 'RS', name: 'Semester Result Sheet', link: 'group', samples: 5, active: true},
+    {code: 'CIR', name: 'Examination Circular', link: 'wide', samples: 4, active: true}
   ];
   // scope: student = student-linked types · general = non-student types · all = every type except college-wide
+  // Mandatory for a student's document: student name, USN and department (branch). The rest is optional.
   var metaFields = [
     {key: 'name', label: 'Student name', type: 'text', scope: 'student', required: true, searchable: true, ocr: true, core: true, active: true},
     {key: 'usn', label: 'USN / Register number', type: 'text', scope: 'student', required: true, searchable: true, ocr: true, core: true, active: true},
     {key: 'title', label: 'Title / subject', type: 'text', scope: 'general', required: true, searchable: true, ocr: true, core: true, active: true},
-    {key: 'dept', label: 'Department', type: 'list', source: 'departments', scope: 'all', required: true, searchable: true, ocr: true, core: true, active: true},
-    {key: 'prog', label: 'Program', type: 'list', source: 'programs', scope: 'all', required: true, searchable: true, ocr: false, core: true, active: true},
-    {key: 'batch', label: 'Batch (year of admission)', type: 'number', scope: 'all', required: true, searchable: true, ocr: false, core: true, active: true},
+    {key: 'dept', label: 'Department / Branch', type: 'list', source: 'departments', scope: 'all', required: true, searchable: true, ocr: true, core: true, active: true},
+    {key: 'prog', label: 'Program', type: 'list', source: 'programs', scope: 'all', required: false, searchable: true, ocr: false, core: true, active: true},
+    {key: 'batch', label: 'Batch (year of admission)', type: 'number', scope: 'all', required: false, searchable: true, ocr: false, core: true, active: true},
     {key: 'sem', label: 'Semester', type: 'number', scope: 'all', required: false, searchable: true, ocr: false, core: true, active: true},
     {key: 'ay', label: 'Academic year', type: 'text', scope: 'all', required: false, searchable: true, ocr: false, core: true, active: true},
     {key: 'folio', label: 'Register folio no.', type: 'text', scope: 'student', required: false, searchable: true, ocr: false, core: false, active: true}
@@ -106,6 +108,10 @@ export function createDB() {
     students.push({name: person(), usn: '1BM' + pad(p[0] % 100, 2) + 'P' + p[1] + pad(i + 1, 2), dept: p[1], prog: 'PHD', batch: p[0]});
   });
 
+  // The student register: what uploads are cross-checked against. In the live system it comes from the
+  // college's student records. Email addresses use the same made-up domain as the staff accounts.
+  students.forEach(function (s) { s.email = s.name.split(' ')[0].toLowerCase() + '.' + s.usn.toLowerCase() + '@' + DOMAIN; });
+
   /* ── Documents ── */
   var docs = [], uploaders = ['u2', 'u3', 'u4'];
   var REJECT = ['Scan is skewed and partly cut off; rescan required', 'USN in metadata does not match the document', 'Duplicate of an existing record', 'Wrong document type selected'];
@@ -131,6 +137,7 @@ export function createDB() {
     }
     if (status === 'Rejected') { d.approvedBy = 'u1'; d.rejectReason = pick(REJECT); }
     if (type === 'PDC' || type === 'DC') d.extra.folio = 'F' + int(100, 999) + '/' + int(1, 99);
+    d.xcheck = d.conf < 84 ? 'Accepted by hand' : 'Verified';      // how it passed the cross-check at upload
     for (var k in o) d[k] = o[k];
     docs.push(d);
   }
@@ -213,5 +220,6 @@ export function createDB() {
     security: {minLen: 10, mixed: true, expiryDays: 90, lockout: 5, mfa: 'super', sessionMin: 20}
   };
 
-  return {departments, programs, docTypes, metaFields, users, perms, docs, audit, settings, ips: IPS};
+  var register = students.map(function (s) { return {usn: s.usn, name: s.name, email: s.email, dept: s.dept, prog: s.prog, batch: s.batch}; });
+  return {departments, programs, docTypes, metaFields, users, perms, students: register, docs, audit, settings, ips: IPS};
 }

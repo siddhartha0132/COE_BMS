@@ -7,7 +7,7 @@ import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
 import { approveDocs, rejectDoc, setDocStatus, updateDocMeta } from '../store/actions';
-import { ROLE, applies, deptOf, docById, getv, listOpts, progOf, typeOf, userOf } from '../lib/lookups';
+import { ROLE, applies, deptOf, docById, getv, listOpts, progOf, studentByUsn, typeOf, userOf } from '../lib/lookups';
 import { bytes, count, dtm } from '../lib/format';
 
 const SKELETON = [92, 100, 96, 100, 88, 100, 74];
@@ -137,6 +137,8 @@ function Viewer({ id }) {
             <dt key={m.key + 't'}>{m.label}</dt>,
             <dd key={m.key + 'd'}>{show(m) || <span className="muted">–</span>}</dd>,
           ])}
+          {isStudentDoc && studentByUsn(doc.usn) && <><dt>Student email</dt><dd>{studentByUsn(doc.usn).email}<br /><Link to={'/student/' + doc.usn}>Open student file</Link></dd></>}
+          {doc.xcheck && <><dt>Cross-check</dt><dd>{doc.xcheck}</dd></>}
           <dt>File</dt><dd>{doc.fmt} · {count(doc.pages, 'page')} · {bytes(doc.sizeKB)}</dd>
           <dt>OCR confidence</dt><dd>{doc.conf}%</dd>
           <dt>Uploaded</dt><dd>{userOf(doc.by).name}<br /><span className="muted">{dtm(doc.uploaded)}</span></dd>
