@@ -102,7 +102,8 @@ async function add(db, files, count) {
   const students = Array.from({ length: count }, (_, i) => {
     const dept = depts[i % depts.length];
     const batch = thisYear - 6 + (Math.floor(i / depts.length) % 7);
-    return { usn: `1BM${String(batch).slice(2)}${dept}${String(Math.floor(i / depts.length / 7) + 1).padStart(3, '0')}`, name: `${pick(FIRST)} ${pick(LAST)}`, dept, batch };
+    // 0XX is no college's code, so no made-up USN can be a real student's.
+    return { usn: `0XX${String(batch).slice(2)}${dept}${String(Math.floor(i / depts.length / 7) + 1).padStart(3, '0')}`, name: `${pick(FIRST)} ${pick(LAST)}`, dept, batch };
   });
   db.tx(() => {
     audit(db, null, 'Sample data', { detail: `Added ${count} made-up students and their documents`, user: null });

@@ -144,6 +144,12 @@ npm run sample -- remove         # takes all sample data out again, and nothing 
 
 It refuses to add to a database that holds real records. The text comes with the samples and is not read by OCR.
 
+[`sample-data/`](sample-data/) holds one such dataset to read or reuse. Every student and document in it is made up. The USNs start with `0XX`, which is no college's code.
+
+- `students.csv`: 10,004 students. Import it under Masters › Student register.
+- `documents.csv`: the details and text of 17,087 documents. It is for reference and cannot be imported; the command
+  above creates documents with scans.
+
 ## Tests
 
 ```bash
