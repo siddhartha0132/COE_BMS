@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Icon from '../components/Icon';
+import Chat from '../components/Chat';
 import FormModal from '../components/FormModal';
 import { DocLine, Empty, PageHead, StatusBadge, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { approveDocs, rejectDoc, setDocStatus, updateDocMeta } from '../store/actions';
-import { ROLE, applies, deptOf, docById, getv, listOpts, progOf, studentByUsn, typeOf, userOf } from '../lib/lookups';
+import { api } from '../lib/api';
+import { useApi } from '../lib/useApi';
+import { printPages } from '../lib/printPages';
+import { ROLE, applies, deptOf, getv, listOpts, progOf, typeOf } from '../lib/lookups';
 import { bytes, count, dtm } from '../lib/format';
-
-const SKELETON = [92, 100, 96, 100, 88, 100, 74];
 
 export default function DocumentView() {
   const { id } = useParams();
@@ -19,31 +20,27 @@ export default function DocumentView() {
 
 function Viewer({ id }) {
   const db = useDB();
-  const { user, can, canSee, log } = useSession();
+  const { can, refresh } = useSession();
   const toast = useToast();
   const navigate = useNavigate();
   const [view, setView] = useState({ zoom: 1, rot: 0, page: 1 });
+  const [ratio, setRatio] = useState(1.414);           // height by width of the page shown
+  const [broken, setBroken] = useState(false);
   const [tab, setTab] = useState('details');
+  const [find, setFind] = useState('');
   const [modal, setModal] = useState(null);
+  const [printing, setPrinting] = useState(false);
+  const { data: doc, error, reload } = useApi('/documents/' + encodeURIComponent(id));
 
-  const doc = docById(id);
-  const allowed = Boolean(doc) && canSee(doc);
-
-  // Every opening of a document is written to the audit log, once.
-  const logged = useRef(false);
-  useEffect(() => {
-    if (allowed && !logged.current) { logged.current = true; log('View', id); }
-  });
-
-  if (!allowed) {
-    return (
+  if (!doc) {
+    return error ? (
       <div className="card">
-        <Empty title="Document not found">
+        <Empty title={error}>
           <p>It may have been removed, or your account is not authorised to view it.</p>
           <Link className="btn btn-primary" to="/search">Back to search</Link>
         </Empty>
       </div>
-    );
+    ) : null;
   }
 
   const type = typeOf(doc);
@@ -52,21 +49,37 @@ function Viewer({ id }) {
 
   /* ── viewer controls ── */
   const zoomBy = (d) => setView((v) => ({ ...v, zoom: Math.max(0.5, Math.min(2.5, +(v.zoom + d).toFixed(2))) }));
-  const pageBy = (d) => setView((v) => ({ ...v, page: Math.max(1, Math.min(doc.pages, v.page + d)) }));
-  const w = 420 * view.zoom;
-  const h = w * 1.414;
+  const pageBy = (d) => { setBroken(false); setView((v) => ({ ...v, page: Math.max(1, Math.min(doc.pages, v.page + d)) })); };
+  const showPage = (page) => { setBroken(false); setView((v) => ({ ...v, page })); };
+  const w = 560 * view.zoom;
+  const h = w * ratio;
   const sideways = view.rot % 180 !== 0;
 
   /* ── actions ── */
-  const print = () => { log('Print', id); toast(`Print recorded for ${id}. The prototype does not send anything to a printer.`); };
-  const download = () => { log('Download', id); toast(`Download recorded for ${id}. The prototype has no file to save.`); };
-  const approve = () => { approveDocs([id], user.id); toast(`${id} approved. It is now visible in search.`, 'ok'); };
-  const restore = () => { setDocStatus(id, user.id, 'Approved', 'Restore'); toast(`${id} restored.`, 'ok'); };
+  /** Sends one change and shows the document as it now stands. Answers false if the server refused. */
+  const act = async (path, method, body, message, tone) => {
+    try { await api(`/documents/${id}${path}`, { method, body }); } catch (err) { toast(err.message, 'bad'); return false; }
+    toast(message, tone);
+    if (method !== 'DELETE') reload();
+    refresh().catch(() => {});
+    return true;
+  };
+  const print = async () => {
+    setPrinting(true);
+    try { await api(`/documents/${id}/print`, { method: 'POST' }); await printPages(id, doc.pages); reload(); } catch (err) { toast(err.message, 'bad'); }
+    setPrinting(false);
+  };
+  const approve = async () => {
+    try { await api('/documents/approve', { method: 'POST', body: { ids: [id] } }); } catch (err) { toast(err.message, 'bad'); return; }
+    toast(`${id} approved. It is now visible in search.`, 'ok');
+    reload(); refresh().catch(() => {});
+  };
+  const restore = () => act('/restore', 'POST', undefined, `${id} restored.`, 'ok');
 
   const openReject = () => setModal({
     title: 'Reject ' + id, intro: 'The uploader sees this reason and can upload a corrected scan.', submit: 'Reject upload', danger: true,
     fields: [{ key: 'reason', label: 'Reason', type: 'textarea', required: true, placeholder: 'e.g. Scan is cut off at the bottom' }],
-    onSubmit: (v) => { rejectDoc(id, user.id, v.reason); toast(`${id} rejected.`); },
+    onSubmit: (v) => act('/reject', 'POST', v, `${id} rejected.`),
   });
   const openEdit = () => setModal({
     title: 'Edit metadata · ' + id, submit: 'Save changes',
@@ -76,46 +89,51 @@ function Viewer({ id }) {
       else if (m.type !== 'text') f.type = m.type;
       return f;
     }),
-    onSubmit: (v) => { updateDocMeta(id, user.id, v); toast(`Metadata saved for ${id}.`, 'ok'); },
+    onSubmit: (v) => act('', 'PATCH', v, `Metadata saved for ${id}.`, 'ok'),
   });
   const openArchive = () => setModal({
     title: 'Archive this document?', submit: 'Archive',
     intro: 'The document is kept, but it no longer appears in search for administrators or viewers. A Super Administrator can restore it.',
-    onSubmit: () => { setDocStatus(id, user.id, 'Archived', 'Archive'); toast(`${id} archived.`); },
+    onSubmit: () => act('/archive', 'POST', undefined, `${id} archived.`),
   });
   const openDelete = () => setModal({
     title: `Delete ${id} permanently?`, submit: 'Delete permanently', danger: true,
     intro: 'This removes the scan and its metadata. It cannot be undone. The deletion and your reason stay in the audit log.',
     fields: [{ key: 'reason', label: 'Reason for deleting', type: 'textarea', required: true }],
-    onSubmit: (v) => { setDocStatus(id, user.id, 'Deleted', 'Delete', v.reason); toast(`${id} deleted.`); navigate('/search'); },
+    onSubmit: async (v) => { const ok = await act('', 'DELETE', v, `${id} deleted.`); if (ok) navigate('/search'); return ok; },
   });
 
   /* ── side panel ── */
   let panel;
-  if (tab === 'ocr') {
-    const dp = deptOf(doc.dept);
-    const lines = [
-      type.name.toUpperCase(), '',
-      ...(isStudentDoc ? ['Name            : ' + doc.name, 'USN             : ' + doc.usn] : ['Subject         : ' + doc.title]),
-      ...(dp ? ['Department      : ' + dp.name] : []),
-      ...(doc.sem ? ['Semester        : ' + doc.sem] : []),
-      ...(doc.ay ? ['Academic year   : ' + doc.ay] : []),
-      '', '[ remaining text of the scanned page ]',
-    ];
+  if (tab === 'ask') {
+    panel = <Chat doc={doc} onPage={showPage} examples={['Summarise this document.']} />;
+  } else if (tab === 'ocr') {
+    const pages = doc.text.split('\f');
+    const word = find.trim().toLowerCase();
+    const hits = word ? pages.flatMap((t, i) => t.split('\n').filter((l) => l.toLowerCase().includes(word)).map((l) => [i + 1, l.trim()])) : [];
     panel = (
       <>
-        <p className="hint">Text read from the scan by OCR, at {doc.conf}% confidence. It is indexed so the document can be found by keyword.</p>
-        <pre className="ocrtext">{lines.join('\n')}</pre>
+        <p className="hint">{doc.text ? `Text read from the scan${doc.conf ? `, at ${doc.conf}% confidence` : ''}. It is indexed so the document can be found by keyword.` : 'No text was read from this scan.'}</p>
+        {doc.text && (
+          <div className="fld" style={{ marginTop: 10 }}>
+            <label htmlFor="findin">Find in this document</label>
+            <input id="findin" type="search" value={find} onChange={(e) => setFind(e.target.value)} />
+          </div>
+        )}
+        {word && <p className="hint" role="status">{hits.length ? `${count(hits.length, 'line')} found` : 'Not found in this document'}</p>}
+        {word
+          ? <ul className="actlist">{hits.slice(0, 100).map(([n, l], i) => <li key={i}><button type="button" className="linkbtn" onClick={() => showPage(n)}>Page {n}</button><span>{l}</span></li>)}</ul>
+          : doc.text && pages.map((t, i) => <pre key={i} className="ocrtext">{t.trim()}</pre>)}
       </>
     );
   } else if (tab === 'activity') {
-    const acts = db.audit.filter((a) => a.target === id).slice(0, 12);
+    const acts = doc.activity;
     panel = acts.length ? (
       <ul className="actlist">
         {acts.map((a, i) => (
           <li key={i}>
             <strong>{a.action}{a.detail ? ' · ' + a.detail : ''}</strong>
-            <span>{userOf(a.user).name} ({ROLE[userOf(a.user).role] || ''}) · {dtm(a.t)}</span>
+            <span>{a.name || a.actor}{a.role && ` (${ROLE[a.role]})`} · {dtm(a.at)}</span>
           </li>
         ))}
       </ul>
@@ -137,18 +155,18 @@ function Viewer({ id }) {
             <dt key={m.key + 't'}>{m.label}</dt>,
             <dd key={m.key + 'd'}>{show(m) || <span className="muted">–</span>}</dd>,
           ])}
-          {isStudentDoc && studentByUsn(doc.usn) && <><dt>Student email</dt><dd>{studentByUsn(doc.usn).email}<br /><Link to={'/student/' + doc.usn}>Open student file</Link></dd></>}
+          {isStudentDoc && doc.usn && <><dt>Student email</dt><dd>{doc.student ? doc.student.email || '–' : 'Not in the register'}<br /><Link to={'/student/' + doc.usn}>Open student file</Link></dd></>}
           {doc.xcheck && <><dt>Cross-check</dt><dd>{doc.xcheck}</dd></>}
           <dt>File</dt><dd>{doc.fmt} · {count(doc.pages, 'page')} · {bytes(doc.sizeKB)}</dd>
-          <dt>OCR confidence</dt><dd>{doc.conf}%</dd>
-          <dt>Uploaded</dt><dd>{userOf(doc.by).name}<br /><span className="muted">{dtm(doc.uploaded)}</span></dd>
+          <dt>OCR confidence</dt><dd>{doc.conf ? doc.conf + '%' : '–'}</dd>
+          <dt>Uploaded</dt><dd>{doc.by}<br /><span className="muted">{dtm(doc.uploaded)}</span></dd>
           {doc.status === 'Approved' && doc.approvedAt && (
-            <><dt>Approved</dt><dd>{userOf(doc.approvedBy).name}<br /><span className="muted">{dtm(doc.approvedAt)}</span></dd></>
+            <><dt>Approved</dt><dd>{doc.approvedBy}<br /><span className="muted">{dtm(doc.approvedAt)}</span></dd></>
           )}
         </dl>
         <div className="side-acts">
           {can('editmeta') && <button type="button" className="btn btn-sm btn-light" onClick={openEdit}>Edit metadata</button>}
-          {can('delete') && doc.status !== 'Archived' && <button type="button" className="btn btn-sm btn-light" onClick={openArchive}><Icon name="archive" />Archive</button>}
+          {can('delete') && doc.status === 'Approved' && <button type="button" className="btn btn-sm btn-light" onClick={openArchive}><Icon name="archive" />Archive</button>}
           {can('delete') && <button type="button" className="btn btn-sm btn-outline-danger" onClick={openDelete}>Delete</button>}
         </div>
       </>
@@ -166,7 +184,7 @@ function Viewer({ id }) {
 
       {doc.status === 'Pending' && can('approve') && (
         <div className="banner banner-warn">
-          <span><Icon name="clock" /> Awaiting approval. Uploaded by {userOf(doc.by).name} on {dtm(doc.uploaded)}.</span>
+          <span><Icon name="clock" /> Awaiting approval. Uploaded by {doc.by} on {dtm(doc.uploaded)}.</span>
           <span className="banner-acts">
             <button type="button" className="btn btn-sm btn-primary" onClick={approve}><Icon name="check" />Approve</button>
             <button type="button" className="btn btn-sm btn-outline-danger" onClick={openReject}>Reject</button>
@@ -196,35 +214,24 @@ function Viewer({ id }) {
             <button type="button" className="iconbtn" aria-label="Reset view" title="Reset view" onClick={() => setView((v) => ({ ...v, zoom: 1, rot: 0 }))}><Icon name="fit" /></button>
             <button type="button" className="iconbtn" aria-label="Rotate clockwise" title="Rotate clockwise" onClick={() => setView((v) => ({ ...v, rot: v.rot + 90 }))}><Icon name="rotate" /></button>
             <span className="grow" />
-            <button type="button" className="btn btn-sm btn-light" onClick={print} disabled={!can('print')}
-              title={can('print') ? undefined : 'Printing is not enabled for your role'}><Icon name="print" />Print</button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={download} disabled={!can('download')}
-              title={can('download') ? undefined : 'Downloading is not enabled for your role'}><Icon name="download" />Download</button>
+            <button type="button" className="btn btn-sm btn-light" onClick={print} disabled={!can('print') || printing}
+              title={can('print') ? undefined : 'Printing is not enabled for your role'}><Icon name="print" />{printing ? 'Preparing…' : 'Print'}</button>
+            {can('download')
+              ? <a className="btn btn-sm btn-primary" href={`/api/documents/${id}/file`} download><Icon name="download" />Download</a>
+              : <button type="button" className="btn btn-sm btn-primary" disabled title="Downloading is not enabled for your role"><Icon name="download" />Download</button>}
           </div>
           <div className="vstage">
-            <div className="pgwrap" style={{ width: sideways ? h : w, height: sideways ? w : h }}>
-              <div className="pg" style={{ width: w, height: h, fontSize: 9 * view.zoom, transform: `translate(-50%,-50%) rotate(${view.rot}deg)` }}>
-                <div className="pg-mark">SAMPLE</div>
-                <div className="pg-in">
-                  <div className="pg-head">
-                    <span className="pg-seal" />
-                    <div><div className="sk" style={{ width: '78%' }} /><div className="sk" style={{ width: '52%' }} /></div>
-                  </div>
-                  <div className="pg-title">{type.name}</div>
-                  <div className="pg-kv"><span>Scanned page placeholder</span><span>Page {view.page} of {doc.pages}</span></div>
-                  {SKELETON.map((pc, i) => <div key={'a' + i} className="sk" style={{ width: pc + '%' }} />)}
-                  <div className="sk-box" />
-                  {SKELETON.map((pc, i) => <div key={'b' + i} className="sk" style={{ width: pc + '%' }} />)}
-                  <div className="pg-foot"><div className="sk" /><div className="sk" /></div>
-                </div>
+            {broken ? <Empty title="This page could not be opened" /> : (
+              <div className="pgwrap" style={{ width: sideways ? h : w, height: sideways ? w : h }}>
+                <img className="pg" src={`/api/documents/${id}/pages/${view.page}`} alt={`Page ${view.page} of ${id}`} style={{ width: w, height: h, transform: `translate(-50%,-50%) rotate(${view.rot}deg)` }}
+                  onLoad={(e) => setRatio(e.target.naturalHeight / e.target.naturalWidth)} onError={() => setBroken(true)} />
               </div>
-            </div>
+            )}
           </div>
-          <div className="vnote">Placeholder page. The live viewer shows the scanned {doc.fmt} here, in the browser, with the same controls.</div>
         </div>
 
         <div>
-          <Tabs value={tab} onChange={setTab} items={[['details', 'Details'], ['ocr', 'OCR text'], ['activity', 'Activity']]} />
+          <Tabs value={tab} onChange={setTab} items={[['details', 'Details'], ['ask', 'Ask'], ['ocr', 'OCR text'], ['activity', 'Activity']]} />
           <div className="tabpanel"><div className="card-b">{panel}</div></div>
         </div>
       </div>

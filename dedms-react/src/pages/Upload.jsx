@@ -5,107 +5,24 @@ import { Empty, PageHead, Pager, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { addDocs } from '../store/actions';
-import { deptOf, fieldsFor, isOn, listOpts, typeByCode, typeOpts } from '../lib/lookups';
-import { readWithService, readerHealth, readerUrl } from '../lib/readerService';
-import { makeChecker } from '../lib/verify';
-import { semestersDue } from '../lib/students';
-import { bytes, count, initials, num, pad } from '../lib/format';
+import { api } from '../lib/api';
+import { useApi } from '../lib/useApi';
+import { fieldsFor, isOn, listOpts, typeByCode, typeOpts } from '../lib/lookups';
+import { bytes, count, initials, num } from '../lib/format';
 
 /* One batch: up to 2,000 files or 2 GB. Each file is read automatically, matched to a student in
    the register by USN, and cross-checked. Files that pass every check are ready to submit; the
    rest are listed for a person to fix or accept.
 
-   Reading has two modes:
-   - With the reading service connected (VITE_READER_URL, see lib/readerService.js), each real file is
-     sent to it and read by a model running on the college's own server.
-   - Otherwise, and always for the built-in sample files, `readFile` below stands in: it only looks at
-     the file name. Nothing is stored anywhere in either mode; this prototype has no document storage yet. */
+   Reading, cross-checking and storing all happen on the college's own server. The server repeats the
+   cross-check when a document is submitted, so nothing decided here has to be trusted. */
 const MAX_FILES = 2000;
 const MAX_KB = 2 * 1024 * 1024;
 const OK_EXT = ['pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'];
 const PAGE_SIZE = 25;
-const READ_PER_TICK = 60;          // simulated reading speed
-const SERVICE_AT_ONCE = 2;         // files sent to the reading service at the same time
+const AT_ONCE = 3;                 // files read, or sent, at the same time
+const NO_CHECK = { student: null, checks: [], ok: false };
 const STEPS = ['Add files', 'Read and cross-check', 'Fix the exceptions', 'Submit for approval'];
-
-/** Five files, one for each outcome: two that verify, an unreadable scan, a circular, and a wrong file type. */
-function mixedSamples(db) {
-  const live = db.docs.filter((d) => d.status !== 'Deleted' && d.status !== 'Rejected');
-  const cards = new Set(live.filter((d) => d.type === 'GC').map((d) => `${d.usn}|${d.sem}`));
-  const provisional = new Set(live.filter((d) => d.type === 'PDC').map((d) => d.usn));
-  const ug = db.students.filter((s) => s.prog === 'UG');
-  const out = [];
-  // a grade card that is still missing from some student's file
-  ug.some((s) => {
-    for (let k = 1; k <= semestersDue(s); k += 1) {
-      if (!cards.has(`${s.usn}|${k}`)) { out.push({ name: `GradeCard_${s.usn}_Sem${k}.pdf`, size: 412000, hint: { name: s.name } }); return true; }
-    }
-    return false;
-  });
-  // a provisional degree certificate for a graduate who has none on file
-  const graduate = ug.find((s) => semestersDue(s) === 8 && !provisional.has(s.usn));
-  if (graduate) out.push({ name: `PDC_${graduate.usn}.tiff`, size: 1380000, hint: { name: graduate.name } });
-  out.push(
-    { name: 'scan_0043.jpg', size: 655000, hint: {} },
-    { name: 'Circular_Makeup_Exam_Schedule.pdf', size: 228000, hint: { title: 'Schedule for makeup examinations' } },
-    { name: 'results_backup.xlsx', size: 91000 },
-  );
-  return out;
-}
-
-/** A 2,000-file sample batch of marks cards built from the student register, with a few problem files mixed in. */
-function sampleBatch(students) {
-  const year = new Date().getFullYear();
-  const out = [];
-  students.forEach((s) => {
-    if (s.prog === 'PHD') return;
-    const sems = Math.min(s.prog === 'PG' ? 4 : 8, Math.max(0, (year - s.batch) * 2));
-    for (let k = 1; k <= sems && out.length < MAX_FILES; k += 1) {
-      const i = out.length;
-      const file = { name: `MarksCard_${s.usn}_Sem${k}.pdf`, size: (300 + ((i * 37) % 900)) * 1024, hint: { name: s.name } };
-      if (i % 37 === 11) file.hint = { name: students[(i * 7) % students.length].name };                       // another student's name on the scan
-      else if (i % 53 === 17) file.name = `MarksCard_${s.usn.slice(0, -3)}9${s.usn.slice(-2)}_Sem${k}.pdf`;    // a USN that is not in the register
-      else if (i % 61 === 23) file.hint = { name: s.name, conf: 71 };                                          // faint scan
-      else if (i % 97 === 31) file.name = `MarksCard_${s.usn}_Sem${k}.docx`;                                   // wrong file type
-      else if (i % 113 === 41) { file.name = `scan_${pad(i, 4)}.jpg`; file.hint = {}; }                        // unreadable
-      out.push(file);
-    }
-  });
-  return out;
-}
-
-/** Stand-in for the reading service: takes what it can from the file name. */
-function readFile(file) {
-  const n = file.name;
-  const meta = {};
-  const ocr = {};          // field key -> where the value came from ("OCR" or "From USN")
-  const hint = file.hint || {};
-
-  const type = /grade/i.test(n) ? 'GC' : /pdc|provisional/i.test(n) ? 'PDC' : /degree/i.test(n) ? 'DC' : /marks/i.test(n) ? 'MC'
-    : /circular|notif/i.test(n) ? 'CIR' : /result/i.test(n) ? 'RS' : /record/i.test(n) ? 'SR' : '';
-  if (type && typeByCode(type)) { meta.type = type; ocr.type = 'OCR'; }
-
-  const usn = n.match(/\d[A-Za-z]{2}(\d{2})(S|P)?([A-Za-z]{2})\d{2,3}/i);
-  if (usn) {
-    meta.usn = usn[0].toUpperCase(); ocr.usn = 'OCR';
-    const code = usn[3].toUpperCase();
-    if (deptOf(code)) { meta.dept = code; ocr.dept = 'OCR'; }
-    meta.batch = 2000 + Number(usn[1]); ocr.batch = 'From USN';
-    meta.prog = /s/i.test(usn[2] || '') ? 'PG' : usn[2] ? 'PHD' : 'UG'; ocr.prog = 'From USN';
-  }
-  const sem = n.match(/sem(?:ester)?[ _-]?(\d)/i);
-  if (sem) { meta.sem = Number(sem[1]); ocr.sem = 'OCR'; }
-  if (meta.batch && meta.sem) {
-    const start = meta.batch + Math.floor((meta.sem - 1) / 2);
-    meta.ay = `${start}-${pad((start + 1) % 100)}`; ocr.ay = 'From USN';
-  }
-  if (hint.name) { meta.name = hint.name; ocr.name = 'OCR'; }
-  if (hint.title) { meta.title = hint.title; ocr.title = 'OCR'; }
-
-  const conf = hint.conf || (Object.keys(ocr).length ? 90 + ((file.id * 7) % 10) : 0);
-  return { ...file, meta, ocr, conf, status: 'ready' };
-}
 
 /** Keys of the required fields this file still lacks. */
 function missing(file) {
@@ -127,22 +44,18 @@ function stateOf(file) {
 const isReady = (state) => state === 'verified' || state === 'accepted';
 const needsPerson = (state) => state === 'details' || state === 'review';
 
-function toDoc(file, userId, metaFields) {
-  const m = file.meta;
-  const link = typeByCode(m.type).link;
-  const student = link === 'student';
-  const wide = link === 'wide';
-  const doc = {
-    fileName: file.name, type: m.type,
-    name: student ? (m.name || '').trim() : '', usn: student ? (m.usn || '').trim().toUpperCase() : '', title: student ? '' : (m.title || '').trim(),
-    dept: wide ? '' : m.dept || '', prog: wide ? '' : m.prog || '', batch: wide ? '' : Number(m.batch) || '', sem: wide ? '' : Number(m.sem) || '',
-    ay: String(m.ay || '').trim(), pages: file.pages || 1, sizeKB: file.sizeKB, conf: file.conf,
-    fmt: file.ext === 'pdf' ? 'PDF' : file.ext.startsWith('tif') ? 'TIFF' : file.ext === 'png' ? 'PNG' : 'JPG',
-    xcheck: file.accepted ? 'Accepted by hand' : 'Verified',
-    status: 'Pending', uploaded: new Date(), by: userId, approvedBy: '', approvedAt: null, rejectReason: '', extra: {},
-  };
-  metaFields.forEach((x) => { if (!x.core && m[x.key]) doc.extra[x.key] = m[x.key]; });
-  return doc;
+/** Everything the server needs to file one scan. */
+function toForm(file) {
+  const form = new FormData();
+  form.append('file', file.blob, file.name);
+  form.append('meta', JSON.stringify({ meta: file.meta, conf: file.conf, accepted: file.accepted, text: file.text }));
+  return form;
+}
+
+/** Runs `work` on every item, a few at a time. */
+async function inTurn(items, work) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (queue.length) await work(queue.shift()); }));
 }
 
 /** Files from a drop, including everything inside dropped folders. Must be called inside the drop handler. */
@@ -178,12 +91,13 @@ function summaryOf(file, state) {
   const size = bytes(file.sizeKB);
   if (state === 'error') return `${size} · use PDF, JPG, PNG or TIFF`;
   if (state === 'reading') return size;
+  if (file.failed) return `Not submitted: ${file.failed}`;
   if (state === 'details') return file.readNote ? `Could not be read: ${file.readNote}` : 'Could not be read fully; enter the missing details';
-  const failed = file.check.checks.find((c) => !c.ok);
-  if (state === 'review' && failed) return failed.text;
+  const failed = file.check && file.check.checks.find((c) => !c.ok);
+  if (state === 'review') return failed ? failed.text : 'Cross-checking…';
   const type = typeByCode(file.meta.type);
   const what = type.name + (file.meta.sem && type.link === 'student' ? ` · Sem ${file.meta.sem}` : '');
-  const s = file.check.student;
+  const s = file.check && file.check.student;
   return s ? `${what} → ${s.name} · ${s.usn}` : `${what} → ${file.meta.title || file.meta.name || ''}`;
 }
 
@@ -238,7 +152,7 @@ function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
       {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
     </select>
   );
-  const { student, checks } = file.check;
+  const { student, checks } = file.check || NO_CHECK;
 
   return (
     <>{head}
@@ -246,6 +160,7 @@ function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
         {Object.keys(file.ocr).length === 0 && !file.accepted && (
           <div className="banner banner-warn"><span><Icon name="alert" /> {file.readNote ? `This scan could not be read: ${file.readNote}.` : 'Nothing could be read from this scan.'} Enter the details by hand.</span></div>
         )}
+        {file.failed && <div className="banner banner-bad"><span><Icon name="alert" /> Not submitted: {file.failed}</span></div>}
         <div className="formgrid">
           {field('type', 'Document type', true, select('type', typeOpts()), true)}
           {fieldsFor(m.type).map((x) => field(x.key, x.label, x.required,
@@ -285,7 +200,7 @@ function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
 
 export default function Upload() {
   const db = useDB();
-  const { user, can } = useSession();
+  const { can, refresh } = useSession();
   const toast = useToast();
   const [files, setFiles] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -293,50 +208,58 @@ export default function Upload() {
   const [page, setPage] = useState(1);
   const [showMissing, setShowMissing] = useState(false);
   const [submitted, setSubmitted] = useState(0);
+  const [sending, setSending] = useState(null);       // { done, all } while documents are being submitted
+  const register = useApi('/students?size=1').data;
   const [dragOver, setDragOver] = useState(false);
   const nextId = useRef(0);
 
-  // The reading service, if one is configured: off (demo mode) · checking · ready · down
-  const [reader, setReader] = useState(readerUrl ? { state: 'checking' } : { state: 'off' });
-  useEffect(() => {
-    if (!readerUrl) return undefined;
-    let alive = true;
-    readerHealth().then((h) => { if (alive) setReader(h.ok ? { state: 'ready', model: h.model } : { state: 'down', message: h.message }); });
-    return () => { alive = false; };
-  }, []);
-  const simulated = (f) => !f.blob || reader.state === 'off' || reader.state === 'down';
+  const { data: reader } = useApi('/read/health');
 
-  // Real files go to the reading service a few at a time; each answer is cross-checked as it arrives.
+  // Files are read a few at a time.
   const inFlight = useRef(new Map());      // file id -> AbortController
+  const change = (id, values) => setFiles((all) => all.map((x) => (x.id === id ? { ...x, ...(typeof values === 'function' ? values(x) : values) } : x)));
   useEffect(() => {
-    if (reader.state !== 'ready') return;
     const context = {
       types: db.docTypes.filter(isOn).map((t) => ({ code: t.code, name: t.name, link: t.link, notes: t.notes || '' })),
       departments: db.departments.filter(isOn).map((d) => ({ code: d.code, name: d.name })),
     };
     files.forEach((f) => {
-      if (f.status !== 'queued' || !f.blob || inFlight.current.has(f.id) || inFlight.current.size >= SERVICE_AT_ONCE) return;
+      if (f.status !== 'queued' || inFlight.current.has(f.id) || inFlight.current.size >= AT_ONCE) return;
       const control = new AbortController();
       inFlight.current.set(f.id, control);
-      readWithService(f.blob, f.name, context, control.signal)
-        .then(
-          (r) => ({ meta: r.fields || {}, ocr: r.sources || {}, conf: r.confidence || 0, pages: r.pages || 1, readNote: '' }),
-          (err) => (control.signal.aborted ? null : { meta: {}, ocr: {}, conf: 0, readNote: err.message }),
-        )
-        .then((read) => {
-          inFlight.current.delete(f.id);
-          if (!read) return;
-          setFiles((all) => {
-            const crossCheck = makeChecker();
-            return all.map((x) => (x.id === f.id ? { ...x, ...read, status: 'ready', check: crossCheck(read.meta, read.conf) } : x));
-          });
-        });
+      const body = new FormData();
+      body.append('file', f.blob, f.name);
+      body.append('context', JSON.stringify(context));
+      api('/read', { method: 'POST', body, signal: control.signal }).then(
+        (r) => ({ meta: r.fields || {}, ocr: r.sources || {}, conf: r.confidence || 0, text: r.text || '', readNote: '' }),
+        (err) => ({ meta: {}, ocr: {}, conf: 0, readNote: err.message }),
+      ).then((read) => {
+        inFlight.current.delete(f.id);
+        if (!control.signal.aborted) change(f.id, { ...read, status: 'ready' });
+      });
     });
-  }, [files, reader.state, db]);
+  }, [files, db]);
   useEffect(() => {
     const requests = inFlight.current;
     return () => requests.forEach((control) => control.abort());      // leaving the page stops what is still being read
   }, []);
+
+  // Whatever has been read or edited since its last cross-check is checked again, shortly after the typing stops.
+  const checking = useRef(new Set());      // the exact `meta` objects being checked
+  useEffect(() => {
+    const waitingForCheck = files.filter((f) => f.status === 'ready' && !f.check && !checking.current.has(f.meta));
+    if (!waitingForCheck.length) return undefined;
+    const timer = setTimeout(() => {
+      waitingForCheck.forEach((f) => checking.current.add(f.meta));
+      inTurn(waitingForCheck, async (f) => {
+        const check = await api('/documents/check', { method: 'POST', body: { meta: f.meta, conf: f.conf } })
+          .catch((err) => ({ ...NO_CHECK, checks: [{ id: 'failed', ok: false, text: `Could not be cross-checked: ${err.message}` }] }));
+        checking.current.delete(f.meta);
+        change(f.id, (x) => (x.meta === f.meta ? { check } : {}));    // edited meanwhile: this answer is out of date
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [files]);
 
   useEffect(() => {
     // A file dropped outside the drop zone must not make the browser navigate away to it.
@@ -345,27 +268,6 @@ export default function Upload() {
     window.addEventListener('drop', block);
     return () => { window.removeEventListener('dragover', block); window.removeEventListener('drop', block); };
   }, []);
-
-  // Demo reading: take the queue a slice at a time, cross-checking each file as it is read.
-  const demoReading = reader.state !== 'checking' && files.some((f) => f.status === 'queued' && simulated(f));
-  useEffect(() => {
-    if (!demoReading) return undefined;
-    const timer = setInterval(() => {
-      setFiles((all) => {
-        const crossCheck = makeChecker();
-        let left = READ_PER_TICK;
-        return all.map((f) => {
-          if (f.status !== 'queued' || !simulated(f) || left <= 0) return f;
-          left -= 1;
-          const read = readFile(f);
-          return { ...read, check: crossCheck(read.meta, read.conf) };
-        });
-      });
-    }, 120);
-    return () => clearInterval(timer);
-    // `simulated` depends only on reader.state
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [demoReading, reader.state]);
 
   const addFiles = (list) => {
     if (!list.length) return;
@@ -380,8 +282,7 @@ export default function Upload() {
       const ext = x.name.includes('.') ? x.name.split('.').pop().toLowerCase() : '';
       added.push({
         id: nextId.current, name: x.name, sizeKB, ext, status: OK_EXT.includes(ext) ? 'queued' : 'error',
-        meta: {}, ocr: {}, hint: x.hint || null, blob: x.blob || null, pages: 0, readNote: '', conf: 0,
-        check: { student: null, checks: [], ok: false }, accepted: false,
+        meta: {}, ocr: {}, blob: x.blob, readNote: '', conf: 0, text: '', check: null, accepted: false, failed: '',
       });
     });
     const leftOut = list.filter((x) => !x.name.startsWith('.')).length - added.length;
@@ -397,12 +298,11 @@ export default function Upload() {
 
   const edit = (change) => setFiles((all) => all.map((f) => (f.id === selected ? change(f) : f)));
   const setField = (key, value) => {
-    const crossCheck = makeChecker();
     edit((f) => {
       const ocr = { ...f.ocr };
       delete ocr[key];                    // once edited by hand, the value is no longer "from OCR"
       const meta = { ...f.meta, [key]: value };
-      return { ...f, meta, ocr, accepted: false, check: crossCheck(meta, f.conf) };
+      return { ...f, meta, ocr, accepted: false, failed: '', check: null };
     });
   };
   const remove = (id) => {
@@ -429,18 +329,27 @@ export default function Upload() {
   const rows = shown.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
   const selectedFile = files.find((f) => f.id === selected);
 
-  const submit = () => {
+  const submit = async () => {
     if (waiting) return toast('Files are still being read. Try again in a moment.', 'bad');
     if (!ready.length) {
       if (toCheck.length) { setShowMissing(true); setFilter('check'); setPage(1); setSelected(toCheck[0].id); }
       return toast(valid ? 'Nothing is ready yet. Fix or accept the files marked for checking first.' : 'Add at least one supported file first.', 'bad');
     }
-    addDocs(ready.map((f) => toDoc(f, user.id, db.metaFields)), user.id);
-    const sent = new Set(ready.map((f) => f.id));
-    const rest = files.filter((f) => !sent.has(f.id));
-    toast(`${count(ready.length, 'document')} submitted for approval.` + (toCheck.length ? ` ${count(toCheck.length, 'file still needs', 'files still need')} checking.` : ''), 'ok');
-    setSubmitted(ready.length);
-    setFiles(rest);
+    const sent = new Set();
+    const refused = new Map();
+    setSending({ done: 0, all: ready.length });
+    await inTurn(ready, async (f) => {
+      try { await api('/documents', { method: 'POST', body: toForm(f) }); sent.add(f.id); } catch (err) { refused.set(f.id, err.message); }
+      setSending({ done: sent.size + refused.size, all: ready.length });
+    });
+    setSending(null);
+    const left = (all) => all.filter((f) => !sent.has(f.id)).map((f) => (refused.has(f.id) ? { ...f, failed: refused.get(f.id), accepted: false, check: null } : f));
+    const rest = left(files);
+    if (sent.size) toast(`${count(sent.size, 'document')} submitted for approval.`, 'ok');
+    if (refused.size) toast(`${count(refused.size, 'file was', 'files were')} not accepted by the server. The reason is shown on each.`, 'bad');
+    setSubmitted(sent.size);
+    setFiles(left);                     // not `rest`: more files may have been added while these were sent
+    refresh().catch(() => {});
     setSelected(rest.length ? (rest.find((f) => f.status !== 'error') || rest[0]).id : null);
     setFilter(rest.some((f) => f.status !== 'error') ? 'check' : 'all');
     setPage(1);
@@ -451,7 +360,7 @@ export default function Upload() {
   return (
     <>
       <PageHead title="Upload documents"
-        sub={`Add up to ${num(MAX_FILES)} files or 2 GB at a time. Each file is read, matched to a student by USN and cross-checked against the register of ${num(db.students.length)} students.`} />
+        sub={`Add up to ${num(MAX_FILES)} files or 2 GB at a time. Each file is read, matched to a student by USN and cross-checked against the student register.`} />
 
       <ol className="steps">
         {STEPS.map((label, i) => (
@@ -459,6 +368,9 @@ export default function Upload() {
         ))}
       </ol>
 
+      {register && register.total === 0 && (
+        <div className="banner banner-warn"><span><Icon name="alert" /> The student register is empty, so no document can be matched to a student. Import it in Masters › Student register.</span></div>
+      )}
       {submitted > 0 && (
         <div className="banner banner-ok">
           <span><Icon name="check" /> {count(submitted, 'document')} submitted. {submitted === 1 ? 'It stays' : 'They stay'} hidden from viewers until approved.</span>
@@ -488,18 +400,7 @@ export default function Upload() {
               </div>
               <div className="upmeta">
                 <span>{num(files.length)} of {num(MAX_FILES)} files · {bytes(totalKB)} of 2 GB</span>
-                <span title={reader.message}>
-                  {reader.state === 'ready' && <>Reading service connected · model {reader.model} · scans stay on this server</>}
-                  {reader.state === 'checking' && 'Checking the reading service…'}
-                  {reader.state === 'down' && 'Reading service not reachable · using file names instead'}
-                  {reader.state === 'off' && 'Demo mode · details come from file names, not from the scan'}
-                </span>
-              </div>
-              <div className="upsamples">
-                No scans to hand? Try{' '}
-                <button type="button" className="linkbtn" onClick={() => addFiles(sampleBatch(db.students))}>a sample batch of {num(MAX_FILES)} files</button>
-                {' '}or{' '}
-                <button type="button" className="linkbtn" onClick={() => addFiles(mixedSamples(db))}>5 mixed files</button>.
+                <span>{!reader ? 'Checking the reading service…' : reader.ok ? `Reading service ready · ${reader.model} · scans stay on this server` : `${reader.message}. Details must be entered by hand.`}</span>
               </div>
             </div>
           </div>
@@ -511,7 +412,7 @@ export default function Upload() {
               <>
                 <div className="card-h">
                   <h2>This batch</h2>
-                  <button type="button" className="btn btn-sm btn-light" onClick={clear}>Clear all</button>
+                  <button type="button" className="btn btn-sm btn-light" onClick={clear} disabled={Boolean(sending)}>Clear all</button>
                 </div>
                 {waiting > 0 && (
                   <div className="upprogress" role="status">
@@ -519,6 +420,13 @@ export default function Upload() {
                     <div className="meter"><i style={{ width: `${((valid - waiting) / valid) * 100}%` }} /></div>
                   </div>
                 )}
+                {sending && (
+                  <div className="upprogress" role="status">
+                    Submitting {num(sending.done)} of {num(sending.all)}. Keep this page open.
+                    <div className="meter"><i style={{ width: `${(sending.done / sending.all) * 100}%` }} /></div>
+                  </div>
+                )}
+                <fieldset className="plain" disabled={Boolean(sending)}>
                 <div className="uptabs">
                   <Tabs value={filter} onChange={(t) => { setFilter(t); setPage(1); }}
                     items={[['all', 'All', files.length], ['ok', 'Verified', ready.length], ['check', 'To check', toCheck.length], ['error', 'Not supported', unsupported.length]]} />
@@ -555,14 +463,15 @@ export default function Upload() {
                     {ready.length && !waiting ? `Submit ${num(ready.length)} for approval` : 'Submit for approval'}
                   </button>
                 </div>
+                </fieldset>
               </>
             )}
           </div>
         </div>
 
         <div className="card">
-          <ReviewPanel file={selectedFile} state={selectedFile && stateFor(selectedFile)} showMissing={showMissing} onChange={setField}
-            onAccept={() => edit((f) => ({ ...f, accepted: true }))} />
+          <fieldset className="plain" disabled={Boolean(sending)}><ReviewPanel file={selectedFile} state={selectedFile && stateFor(selectedFile)} showMissing={showMissing} onChange={setField}
+            onAccept={() => edit((f) => ({ ...f, accepted: true, failed: '' }))} /></fieldset>
         </div>
       </div>
     </>

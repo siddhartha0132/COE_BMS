@@ -1,12 +1,12 @@
-/* In-memory data store. It stands in for the backend: swap `createDB()` and the functions in
-   actions.js for API calls and the pages keep working.
+/* What every page needs: the masters, and the settings for those allowed to change them. Filled from the
+   server at sign-in and on every page change (session.jsx). Documents are never kept here; pages ask for
+   the ones they show (lib/useApi.js).
 
-   The data object is changed in place through `mutate()`, which then tells every subscribed
-   component to re-render. Components subscribe by calling `useDB()`. */
+   The object is changed in place through `mutate()`, which then tells every subscribed component to
+   re-render. Components subscribe by calling `useDB()`. */
 import { useSyncExternalStore } from 'react';
-import { createDB } from '../data/sampleData';
 
-export const db = createDB();
+export const db = { departments: [], programs: [], docTypes: [], metaFields: [], settings: null };
 
 let version = 0;
 const listeners = new Set();
@@ -17,10 +17,9 @@ function subscribe(listener) {
 
 /** Apply a change to the data and re-render every component that reads it. */
 export function mutate(change) {
-  const result = change(db);
+  change(db);
   version += 1;
   listeners.forEach((listener) => listener());
-  return result;
 }
 
 /** Read the data inside a component; the component re-renders after every `mutate()`. */

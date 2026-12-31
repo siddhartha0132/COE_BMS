@@ -1,4 +1,5 @@
 /* Small shared pieces: settings from the environment, input checks, the audit writer, mail, CSV. */
+import nodemailer from 'nodemailer';
 import { now } from './db.js';
 
 /* ── Settings from the environment (see .env.example) ── */
@@ -7,9 +8,17 @@ export function readConfig(env = process.env) {
     port: Number(env.PORT || 8080),
     host: env.HOST || '127.0.0.1',
     dataDir: env.DATA_DIR || './data',
-    cookieSecure: env.COOKIE_SECURE === 'true',       // set to true once the portal is served over HTTPS
+    cookieSecure: env.COOKIE_SECURE === 'true' || Boolean(env.TLS_CERT),      // set to true once the portal is served over HTTPS
     trustProxy: env.TRUST_PROXY === 'true',           // set to true behind nginx or another reverse proxy
     openSignIn: env.OPEN_SIGNIN === 'true',           // development only: sign in without a password
+    keyFile: env.KEY_FILE || './dedms.key',           // encrypts the scans; keep it out of DATA_DIR and BACKUP_DIR
+    backupDir: env.BACKUP_DIR || './backups',
+    readerUrl: (env.READER_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
+    chatModel: env.CHAT_MODEL || 'qwen3.5:2b',        // both run in Ollama on this machine (OLLAMA_URL)
+    embedModel: env.EMBED_MODEL || 'qwen3-embedding:0.6b',
+    portalDir: env.PORTAL_DIR || '../dedms-react/dist',
+    tlsCert: env.TLS_CERT || '', tlsKey: env.TLS_KEY || '',
+    smtpUrl: env.SMTP_URL || '', mailFrom: env.MAIL_FROM || '',
   };
 }
 
@@ -60,13 +69,24 @@ export function audit(db, req, action, { target = '', detail = '', user = req &&
 }
 
 /* ── Mail ── */
-/* Until the college's mail server is connected, messages are written to the server log.
-   To send real mail, replace `send` with one that hands the message to SMTP. */
+/* Until SMTP_URL is set, messages are written to the server log. */
 export const logMailer = {
   async send({ to, subject, text: body }) {
     console.log(`[mail not sent: no mail server configured]\n  To: ${to}\n  Subject: ${subject}\n  ${body}`);
   },
 };
+
+export function smtpMailer({ smtpUrl, mailFrom }) {
+  const transport = nodemailer.createTransport(smtpUrl);
+  return {
+    async send(message) {
+      try { await transport.sendMail({ from: mailFrom, ...message }); } catch (err) {
+        console.error('[mail] failed:', err.message);
+        throw Object.assign(new Error('The code could not be emailed. Try again, or tell an administrator.'), { status: 503 });
+      }
+    },
+  };
+}
 
 /* ── CSV ── */
 /** Parses CSV text into objects keyed by the lower-cased header row. Handles quotes and commas inside quotes. */

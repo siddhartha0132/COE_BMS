@@ -1,46 +1,7 @@
-/* End-to-end tests of the backend: each one starts the real application on a throwaway in-memory database
-   and talks to it over HTTP, the way the portal does. */
+/* Sign-in, users, masters, register, settings and audit log, over HTTP the way the portal uses them. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openDatabase } from '../src/db.js';
-import { createApp } from '../src/app.js';
-import { hashPassword } from '../src/auth.js';
-
-const PASSWORD = 'Correct-Horse-9';
-const hashed = await hashPassword(PASSWORD);          // hashed once; hashing is deliberately slow
-
-/** A running server plus helpers. `mail` collects what would have been emailed. */
-async function start(t, configOver = {}) {
-  const db = openDatabase(':memory:');
-  const mail = [];
-  const app = createApp({ db, config: { cookieSecure: false, trustProxy: false, openSignIn: false, ...configOver }, mailer: { send: async (m) => { mail.push(m); } } });
-  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
-  const base = `http://127.0.0.1:${server.address().port}/api`;
-  const addUser = (email, role, over = {}) => db.run(
-    'INSERT INTO users (name, email, role, dept, mfa, active, password_hash, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    over.name || email.split('@')[0], email, role, '', over.mfa || 0, over.active ?? 1, hashed, over.mustChange || 0).lastInsertRowid;
-
-  /** A browser: remembers its cookie, sends the header the portal sends. */
-  const browser = () => {
-    let cookie = '';
-    const call = async (method, path, body, { own = true, type = 'application/json' } = {}) => {
-      const res = await fetch(base + path, {
-        method,
-        headers: { ...(cookie && { cookie }), ...(own && { 'x-requested-with': 'dedms' }), ...(body !== undefined && { 'content-type': type }) },
-        body: body === undefined ? undefined : type === 'application/json' ? JSON.stringify(body) : body,
-      });
-      const set = res.headers.get('set-cookie');
-      if (set) cookie = set.split(';')[0].endsWith('=') ? '' : set.split(';')[0];
-      return { status: res.status, body: await res.json().catch(() => null), setCookie: set || '' };
-    };
-    return {
-      get: (p) => call('GET', p), post: (p, b, o) => call('POST', p, b, o), patch: (p, b) => call('PATCH', p, b), put: (p, b) => call('PUT', p, b),
-      signIn: (email, password = PASSWORD) => call('POST', '/auth/login', { email, password }),
-    };
-  };
-  t.after(() => new Promise((ok) => { server.closeAllConnections(); server.close(() => { db.close(); ok(); }); }));
-  return { db, mail, base, addUser, browser };
-}
+import { PASSWORD, start } from './helper.js';
 
 test('nothing is available without signing in, except the health check', async (t) => {
   const s = await start(t);
@@ -338,6 +299,8 @@ test('bad requests get a clear answer, not a crash', async (t) => {
 test('too many sign-in attempts from one address are slowed down', async (t) => {
   const s = await start(t);
   const b = s.browser();
+  await s.addUser('office@college.example', 'viewer');
+  for (let i = 0; i < 25; i += 1) assert.equal((await b.signIn('office@college.example')).status, 200);       // an office behind one address
   for (let i = 0; i < 20; i += 1) assert.equal((await b.post('/auth/login', { email: `nobody${i}@college.example`, password: 'x' })).status, 401);
   assert.equal((await b.post('/auth/login', { email: 'nobody@college.example', password: 'x' })).status, 429);
 });

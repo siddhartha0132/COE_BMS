@@ -6,8 +6,8 @@ export const num = (n) => nf.format(n);
 export const pad = (n, w = 2) => String(n).padStart(w, '0');
 
 export const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export const dmy = (d) => `${pad(d.getDate())} ${MON[d.getMonth()]} ${d.getFullYear()}`;
-export const dtm = (d) => `${dmy(d)}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export const dmy = (at) => { const d = new Date(at); return `${pad(d.getDate())} ${MON[d.getMonth()]} ${d.getFullYear()}`; };
+export const dtm = (at) => { const d = new Date(at); return `${dmy(d)}, ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 export function bytes(kb) {
   if (kb >= 1048576) return (kb / 1048576).toFixed(1) + ' GB';

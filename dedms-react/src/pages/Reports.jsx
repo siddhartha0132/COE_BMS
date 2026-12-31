@@ -1,12 +1,12 @@
 import { useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon';
-import { PageHead, Tabs } from '../components/ui';
+import { Empty, PageHead, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
-import { useSession } from '../store/session';
+import { useApi } from '../lib/useApi';
 import { ROLE } from '../lib/lookups';
 import { downloadCsv } from '../lib/csv';
-import { DAY, bytes, dtm, num, uniq } from '../lib/format';
+import { bytes, dtm, num, uniq } from '../lib/format';
 
 const TABS = [['dept', 'Department-wise'], ['batch', 'Batch-wise'], ['type', 'Document type'], ['user', 'User activity'], ['storage', 'Storage utilisation']];
 const RANGES = [['all', 'All time'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months']];
@@ -15,22 +15,18 @@ const RANGES = [['all', 'All time'], ['30', 'Last 30 days'], ['90', 'Last 90 day
  * Builds one report as plain columns and rows, so the same data feeds the table and the CSV export.
  * Column flags: n = numeric, bar = the column drawn as the share bar, nosum = leave out of the totals row, f = formatter.
  */
-function buildReport(db, tab, range) {
-  const now = Date.now();
-  const inRange = (t) => range === 'all' || now - t <= Number(range) * DAY;
-  const docs = db.docs.filter((d) => (d.status === 'Approved' || d.status === 'Pending') && inRange(d.uploaded));
-  const events = db.audit.filter((a) => inRange(a.t));
-  const n = (list, test) => list.filter(test).length;
-  const sum = (list, get) => list.reduce((a, d) => a + get(d), 0);
-  const pendingIn = (list) => n(list, (d) => d.status === 'Pending');
+function buildReport(db, tab, { groups, students, users }) {
+  const n = (list, test = () => true) => list.filter(test).reduce((a, g) => a + g.n, 0);
+  const sum = (list, key) => list.reduce((a, g) => a + g[key], 0);
+  const pendingIn = (list) => n(list, (g) => g.status === 'Pending');
 
   if (tab === 'batch') {
     return {
       file: 'batch-wise',
       cols: [{ h: 'Batch' }, { h: 'Students covered', n: 1 }, { h: 'Pending approval', n: 1 }, { h: 'Total documents', n: 1, bar: 1 }],
-      rows: uniq(docs.map((d) => d.batch).filter(Boolean)).sort().map((b) => {
-        const x = docs.filter((d) => d.batch === b);
-        return ['Batch ' + b, uniq(x.map((d) => d.usn).filter(Boolean)).length, pendingIn(x), x.length];
+      rows: uniq(groups.map((g) => g.batch).filter(Boolean)).sort().map((b) => {
+        const x = groups.filter((g) => g.batch === b);
+        return ['Batch ' + b, students[b] || 0, pendingIn(x), n(x)];
       }),
     };
   }
@@ -39,8 +35,8 @@ function buildReport(db, tab, range) {
       file: 'document-type',
       cols: [{ h: 'Document type' }, { h: 'Pages', n: 1 }, { h: 'Avg. OCR confidence', n: 1, nosum: 1, f: (v) => (v ? v + '%' : '–') }, { h: 'Pending approval', n: 1 }, { h: 'Total documents', n: 1, bar: 1 }],
       rows: db.docTypes.map((t) => {
-        const x = docs.filter((d) => d.type === t.code);
-        return [t.name, sum(x, (d) => d.pages), x.length ? Math.round(sum(x, (d) => d.conf) / x.length) : 0, pendingIn(x), x.length];
+        const x = groups.filter((g) => g.type === t.code);
+        return [t.name, sum(x, 'pages'), n(x) ? Math.round(sum(x, 'conf') / n(x)) : 0, pendingIn(x), n(x)];
       }).sort((a, b) => b[4] - a[4]),
     };
   }
@@ -48,11 +44,7 @@ function buildReport(db, tab, range) {
     return {
       file: 'user-activity',
       cols: [{ h: 'User' }, { h: 'Role' }, { h: 'Uploads', n: 1, bar: 1 }, { h: 'Approvals', n: 1 }, { h: 'Views', n: 1 }, { h: 'Downloads and prints', n: 1 }, { h: 'Last sign-in' }],
-      rows: db.users.map((u) => {
-        const mine = events.filter((a) => a.user === u.id);
-        return [u.name, ROLE[u.role], n(docs, (d) => d.by === u.id), n(docs, (d) => d.approvedBy === u.id && d.status === 'Approved'),
-          n(mine, (a) => a.action === 'View'), n(mine, (a) => a.action === 'Download' || a.action === 'Print'), u.lastLogin ? dtm(u.lastLogin) : 'Never'];
-      }),
+      rows: users.map((u) => [u.name, ROLE[u.role], u.uploads, u.approvals, u.views, u.taken, u.lastLogin ? dtm(u.lastLogin) : 'Never']),
     };
   }
   if (tab === 'storage') {
@@ -60,29 +52,27 @@ function buildReport(db, tab, range) {
       file: 'storage-utilisation',
       cols: [{ h: 'Document type' }, { h: 'Files', n: 1 }, { h: 'Pages', n: 1 }, { h: 'Avg. file size', n: 1, nosum: 1, f: bytes }, { h: 'Storage used', n: 1, bar: 1, f: bytes }],
       rows: db.docTypes.map((t) => {
-        const x = docs.filter((d) => d.type === t.code);
-        const kb = sum(x, (d) => d.sizeKB);
-        return [t.name, x.length, sum(x, (d) => d.pages), x.length ? Math.round(kb / x.length) : 0, kb];
+        const x = groups.filter((g) => g.type === t.code);
+        return [t.name, n(x), sum(x, 'pages'), n(x) ? Math.round(sum(x, 'sizeKB') / n(x)) : 0, sum(x, 'sizeKB')];
       }).sort((a, b) => b[4] - a[4]),
     };
   }
-  const wide = docs.filter((d) => !d.dept);
+  const wide = groups.filter((g) => !g.dept);
   return {
     file: 'department-wise',
-    cols: [{ h: 'Department' }, { h: 'UG', n: 1 }, { h: 'PG', n: 1 }, { h: 'Ph.D.', n: 1 }, { h: 'Pending approval', n: 1 }, { h: 'Total documents', n: 1, bar: 1 }],
+    cols: [{ h: 'Department' }, ...db.programs.map((p) => ({ h: p.short, n: 1 })), { h: 'Pending approval', n: 1 }, { h: 'Total documents', n: 1, bar: 1 }],
     rows: [
       ...db.departments.map((dp) => {
-        const x = docs.filter((d) => d.dept === dp.code);
-        return [dp.name, n(x, (d) => d.prog === 'UG'), n(x, (d) => d.prog === 'PG'), n(x, (d) => d.prog === 'PHD'), pendingIn(x), x.length];
+        const x = groups.filter((g) => g.dept === dp.code);
+        return [dp.name, ...db.programs.map((p) => n(x, (g) => g.prog === p.code)), pendingIn(x), n(x)];
       }),
-      ['College-wide (circulars)', 0, 0, 0, pendingIn(wide), wide.length],
-    ].sort((a, b) => b[5] - a[5]),
+      ['College-wide (circulars)', ...db.programs.map(() => 0), pendingIn(wide), n(wide)],
+    ].sort((a, b) => b.at(-1) - a.at(-1)),
   };
 }
 
 export default function Reports() {
   const db = useDB();
-  const { log } = useSession();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'dept';
@@ -95,7 +85,9 @@ export default function Reports() {
     setParams(out);
   };
 
-  const report = buildReport(db, tab, range);
+  const { data, error } = useApi('/reports' + (range === 'all' ? '' : '?days=' + range));
+  if (!data) return error ? <div className="card"><Empty title={error} /></div> : null;
+  const report = buildReport(db, tab, data);
   const { cols, rows } = report;
   const barCol = cols.findIndex((c) => c.bar);
   const max = Math.max(1, ...rows.map((r) => r[barCol]));
@@ -103,7 +95,6 @@ export default function Reports() {
 
   const exportCsv = () => {
     downloadCsv(`dedms-${report.file}-report.csv`, cols.map((c) => c.h), rows.map((r) => r.map((v, i) => (cols[i].f ? cols[i].f(v) : v))));
-    log('Report export', '', report.file);
     toast('Report exported as CSV.', 'ok');
   };
 
@@ -133,8 +124,8 @@ export default function Reports() {
               <tr>{cols.map((c) => <th key={c.h} className={c.n ? 'num' : undefined}>{c.h}</th>)}<th>Share</th></tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r[0]}>
+              {rows.map((r, row) => (
+                <tr key={row}>
                   {cols.map((c, i) => <td key={c.h} className={c.n ? 'num' : undefined}>{i === 0 ? <strong>{r[i]}</strong> : show(c, r[i])}</td>)}
                   <td className="sharecell">{r[barCol] > 0 && <i className="sharebar" style={{ width: ((r[barCol] / max) * 100).toFixed(1) + '%' }} />}</td>
                 </tr>

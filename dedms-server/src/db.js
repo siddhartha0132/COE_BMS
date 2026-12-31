@@ -12,7 +12,7 @@ export const now = () => new Date().toISOString();
 export function openDatabase(file) {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
   const raw = new DatabaseSync(file);
-  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -262144; PRAGMA mmap_size = 4294967296;');
 
   const statements = new Map();
   const prepare = (sql) => {

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalise, tidyUsn } from '../src/reader.js';
-import { kindOf } from '../src/images.js';
+import sharp from 'sharp';
+import { normalise, readDocument, tidyUsn } from '../src/reader.js';
+import { answerFromText, stopOcr } from '../src/ocr.js';
+import { inspect, kindOf } from '../src/images.js';
 
 const context = {
   types: [{ code: 'GC', name: 'Grade Card', link: 'student' }, { code: 'CIR', name: 'Examination Circular', link: 'wide' }],
@@ -26,6 +28,7 @@ test('a postgraduate USN is not bent into an undergraduate one', () => {
 });
 
 test('a USN that cannot be made sense of is reported as not valid', () => {
+  assert.deepEqual(tidyUsn('1BM20CSo01'), { usn: '1BM20CS001', valid: true, repaired: true });   // o in the place that is a letter only for postgraduates
   assert.equal(tidyUsn('BM20CS').valid, false);
   assert.equal(tidyUsn('').valid, false);
   assert.equal(tidyUsn('1BM20CSXY1').valid, false);
@@ -65,4 +68,61 @@ test('files are recognised by their content, not their name', () => {
   assert.equal(kindOf(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), 'png');
   assert.equal(kindOf(Buffer.from('II*\x00', 'latin1')), 'tiff');
   assert.equal(kindOf(Buffer.from('PK\x03\x04 a docx or xlsx', 'latin1')), '');
+});
+
+const read = (text, confidence = 95) => normalise(answerFromText(text, confidence, context, tidyUsn), context);
+
+test('fields are picked out of OCR text by rules', () => {
+  const r = read('B.M.S. COLLEGE OF ENGINEERING\nGRADE CARD\nName : ASHA RAO    USN : 1BM20CS001\nBranch: Computer Science and Engineering\nSemester : VI');
+  assert.deepEqual(r.fields, { type: 'GC', name: 'ASHA RAO', usn: '1BM20CS001', dept: 'CS', batch: 2020, prog: 'UG', sem: 6, ay: '2022-23' });
+  assert.equal(r.confidence, 95);
+  assert.equal(read('GRADE CARD\nName of the Student: Mr. Kiran K. Rao\nUSN 1BM2OCS0O1\n3rd Semester').fields.name, 'Kiran K. Rao');
+});
+
+test('a scan with a repaired USN, or without a name, stays under the level that files itself', () => {
+  assert.equal(read('GRADE CARD\nName: Asha Rao\nUSN: 1BM2OCS0O1', 99).confidence, 80);
+  assert.equal(read('GRADE CARD\nUSN: 1BM20CS001', 99).confidence, 50);
+  const tail = read('GRADE CARD\nName: Manoj Hegde\nUSN : 1BM21ECgo4', 92);
+  assert.deepEqual([tail.fields.usn, tail.confidence], ['1BM21EC904', 80]);
+  assert.equal(read('GRADE CARD\nName: Asha Rao\nUSN: IBM20CS001', 92).confidence, 92);      // only the leading 1, read as I
+});
+
+test('characters read twice, and department letters read as digits, do not lose the USN', () => {
+  const usn = (seen) => { const r = read(`GRADE CARD\nName: Asha Rao\nUSN : ${seen}\nSemester : 3`, 92); return [r.fields.usn, r.confidence]; };
+  assert.deepEqual(usn('1IBM24CS165'), ['1BM24CS165', 80]);
+  assert.deepEqual(usn('1BM24ECO011'), ['1BM24EC011', 80]);
+  assert.deepEqual(usn('1IBM24ECo011'), ['1BM24EC011', 80]);
+  assert.deepEqual(usn('1BM241S042'), ['1BM24IS042', 92]);
+  assert.deepEqual(usn('1BM21SCS03'), ['1BM21SCS03', 92]);
+});
+
+test('a semester that is not read cleanly is left blank', () => {
+  const sem = (seen) => read(`GRADE CARD\nSemester : ${seen}\nAcademic Year : 2024-25`).fields.sem;
+  assert.deepEqual(['|', 'l', 'I', 'III', 'IV', '6', '1', '3rd', 'VI (Even)'].map(sem), [1, 1, 1, 3, 4, 6, 1, 3, 6]);
+  assert.deepEqual(['', 'lI', '111', 'V|', 'IIT', '[V', 'V/', '12', '9'].map(sem), Array(9).fill(undefined));
+});
+
+test('a circular gets its subject as title', () => {
+  const r = read('EXAMINATION CIRCULAR\nSubject: Schedule for makeup examinations\nAll students are informed');
+  assert.equal(r.fields.type, 'CIR');
+  assert.equal(r.fields.title, 'Schedule for makeup examinations');
+});
+
+test('a real picture is read end to end by the built-in OCR', async (t) => {
+  t.after(stopOcr);
+  const line = (y, size, s) => `<text x="100" y="${y}" font-family="Arial" font-size="${size}">${s}</text>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1754"><rect width="100%" height="100%" fill="#fff"/>${line(200, 48, 'GRADE CARD')}${line(320, 34, 'Name : Asha Rao')}${line(390, 34, 'USN : 1BM20CS001')}${line(460, 34, 'Branch : Computer Science and Engineering')}${line(530, 34, 'Semester : 6')}</svg>`;
+  const tiff = await sharp(Buffer.from(svg)).tiff().toBuffer();
+  assert.deepEqual(await inspect(tiff), { kind: 'tiff', pages: 1 });
+  const { fields, text } = await readDocument(tiff, context);
+  assert.equal(fields.usn, '1BM20CS001');
+  assert.equal(fields.name, 'Asha Rao');
+  assert.equal(fields.type, 'GC');
+  assert.equal(fields.sem, 6);
+  assert.match(text, /GRADE CARD/);
+});
+
+test('a file that is not a scan, or is damaged, is refused', async () => {
+  await assert.rejects(inspect(Buffer.from('hello there')), { status: 415 });
+  await assert.rejects(inspect(Buffer.from('%PDF-1.7 broken')), { status: 422 });
 });

@@ -77,6 +77,8 @@ export function startSession(db, res, user, req, config) {
   const at = now();
   db.run('INSERT INTO sessions (id, user_id, created_at, last_seen, ip) VALUES (?, ?, ?, ?, ?)', sha256(token), user.id, at, at, req.ip || '');
   db.run('UPDATE users SET last_login = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', at, user.id);
+  const { expiryDays } = db.setting('security');       // an expired password must be replaced before anything else
+  if (expiryDays > 0) db.run('UPDATE users SET must_change_password = 1 WHERE id = ? AND password_changed_at < ?', user.id, new Date(Date.now() - expiryDays * 864e5).toISOString());
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: config.cookieSecure, path: '/' });
 }
 
@@ -167,15 +169,18 @@ export function checkCode(db, challenge, code) {
 
 /* ── Slowing down password guessing ── */
 
-/** At most 20 sign-in attempts from one address in 5 minutes, whatever account they are aimed at. */
+/** At most 20 failed sign-ins from one address in 5 minutes, whatever account they are aimed at. Sign-ins that succeed
+    do not count, because a whole office can share one address. Those still being checked do, so a burst gains nothing. */
 export function createLoginThrottle({ limit = 20, minutes = 5 } = {}) {
   const attempts = new Map();               // ip -> timestamps of recent sign-in attempts
   return (req, res, next) => {
     const key = req.ip || 'unknown';
     const recent = (attempts.get(key) || []).filter((t) => Date.now() - t < minutes * 60000);
     if (recent.length >= limit) return next(fail(429, 'Too many sign-in attempts. Wait a few minutes and try again.'));
-    recent.push(Date.now());
+    const mine = Date.now() + Math.random();           // unique, so that exactly this attempt can be taken back
+    recent.push(mine);
     attempts.set(key, recent);
+    res.on('finish', () => { if (res.statusCode < 400) attempts.set(key, (attempts.get(key) || []).filter((t) => t !== mine)); });
     if (attempts.size > 5000) attempts.clear();
     return next();
   };

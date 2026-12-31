@@ -5,4 +5,6 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  // The backend (../dedms-server). One address for both, so its sign-in cookie works.
+  server: { proxy: { '/api': 'http://127.0.0.1:8080' } },
 });

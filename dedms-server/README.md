@@ -1,20 +1,15 @@
 # DEDMS backend
 
-The server behind the portal. It holds the accounts, permissions, masters, student register and audit log
-in one database file on the college's own machine.
-
-**Built so far (milestone 1):** sign-in by email, roles and permissions, masters, the student register
-import, user management, settings and the audit log.
-
-**Not built yet:** uploading and storing documents, reading them in the background, search, approvals and
-reports. The portal (`../dedms-react`) is not connected to this backend yet either; it still runs on sample
-data.
+The server behind the portal. Accounts, permissions, masters, the student register, document details and the
+audit log are in one database file; the scans are encrypted files beside it, all on the college's own machine.
 
 ## Run it
 
-Needs Node.js 22.13 or newer. Nothing else has to be installed: the database is a single file.
+Needs Node.js 22.13 or newer. The packages of `../dedms-reader` must be installed too: this server uses its code
+to draw pages. Run the reader as well, so uploads are read automatically.
 
 ```bash
+(cd ../dedms-reader && npm install)
 npm install
 cp .env.example .env
 npm run setup -- --email you@college.example --name "Your Name"     # once: creates the first Super Administrator
@@ -23,6 +18,26 @@ npm start
 
 `setup` prints a temporary password once. At first sign-in the system asks for a new one.
 
+## The assistant and search by meaning
+
+Optional. Both use language models that run on this machine through [Ollama](https://ollama.com/download); no question
+or document leaves it. Without Ollama everything else works as before.
+
+```bash
+ollama pull qwen3.5:2b                 # answers questions
+ollama pull qwen3-embedding:0.6b       # finds text by meaning
+```
+
+- **Search** shows "Related by meaning" under the results of a keyword search.
+- **Assistant** (and the Ask tab of a document) turns a question into filters, lets the database find and count, and
+  has the model write an answer from what was found. It sees only what the person asking may see.
+- Documents are indexed in the background after upload. Changing `EMBED_MODEL` indexes everything again.
+- Every question is in the audit log with the documents used. Conversations are not stored.
+- Answers can be wrong. The portal says so, and links the documents each answer came from.
+- **Questions about the section's own work** (who is missing a document, how many students, what is waiting for approval,
+  what was uploaded this week) are answered from the database by `src/register.js`; the model only turns the question into filters.
+  Rankings and totals per group are on the Reports page. The model answers one question at a time, so people asking together wait in turn.
+
 ## Settings
 
 Environment variables, read from `.env` if the file exists.
@@ -30,8 +45,17 @@ Environment variables, read from `.env` if the file exists.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` / `HOST` | `8080` / `127.0.0.1` | Where the server listens. The default accepts connections from this machine only |
-| `DATA_DIR` | `./data` | Folder for the database file `dedms.sqlite`. Back this folder up |
-| `COOKIE_SECURE` | `false` | Set to `true` once the portal is served over HTTPS |
+| `DATA_DIR` | `./data` | Folder for the database `dedms.sqlite` and the encrypted scans in `files/` |
+| `KEY_FILE` | `./dedms.key` | The key that encrypts the scans, created at first start |
+| `BACKUP_DIR` | `./backups` | Where the backup goes. Use another disk or machine |
+| `READER_URL` | `http://127.0.0.1:8787` | The reading service |
+| `OLLAMA_URL` | `http://localhost:11434` | Where Ollama listens |
+| `CHAT_MODEL` | `qwen3.5:2b` | The model that answers. A larger one answers better if the GPU has room. Cloud models are refused |
+| `EMBED_MODEL` | `qwen3-embedding:0.6b` | The model that finds text by meaning |
+| `PORTAL_DIR` | `../dedms-react/dist` | The built portal, served at `/` if it exists |
+| `TLS_CERT` / `TLS_KEY` | none | Certificate and key files. Set both to serve HTTPS directly |
+| `SMTP_URL` / `MAIL_FROM` | none | The college's mail server, for sign-in codes |
+| `COOKIE_SECURE` | `false` | Set to `true` when a proxy handles HTTPS. Always on when `TLS_CERT` is set |
 | `TRUST_PROXY` | `false` | Set to `true` when running behind nginx or another reverse proxy |
 | `OPEN_SIGNIN` | `false` | Development only. Lets anyone enter as Super Administrator without a password. Never use with real records |
 
@@ -50,15 +74,29 @@ Protections in place:
 
 - Passwords are stored only as scrypt hashes.
 - A wrong password and an unknown address get the same answer.
-- Five wrong passwords lock the account for 15 minutes; one address may try 20 sign-ins in 5 minutes.
+- Five wrong passwords lock the account for 15 minutes; one address may fail 20 sign-ins in 5 minutes.
 - A new or reset account gets a temporary password that must be changed before anything else works.
 - Deactivating someone, changing their role or resetting their password signs them out at once.
 - The last Super Administrator cannot be removed or demoted.
 - Requests that change anything must come from the portal (a required header plus a same-site cookie).
 - The audit log cannot be edited or deleted, even directly in the database.
 
-**Email is not connected yet.** Until the college's mail server is set up, sign-in codes are written to
-the server log instead of being sent. See `logMailer` in `src/util.js`.
+Until `SMTP_URL` is set, sign-in codes are written to the server log instead of being sent.
+
+## Documents, the key and backups
+
+- Every scan is encrypted with AES-256-GCM. **Keep a copy of `dedms.key` in a safe place, apart from the backups.**
+  Without it no scan can be opened, and nobody can recover it.
+- The database itself (names, USNs, the text read from scans) is not encrypted, and neither is its copy in the
+  backup. Turn on disk encryption, such as BitLocker, for both disks.
+- An account limited to a department sees only that department's documents and college-wide ones.
+- The backup runs by schedule and from Settings › Back up now. A scan deleted in the portal stays in the backup.
+
+To restore, stop the server, move the old `DATA_DIR` away and run:
+
+```bash
+npm run restore -- <backup folder>/dedms-<date>.sqlite
+```
 
 ## What it answers
 
@@ -69,9 +107,15 @@ All paths start with `/api`. Errors come back as `{ "error": "..." }`.
 | Sign-in | `POST /auth/login`, `POST /auth/code`, `POST /auth/logout`, `POST /auth/password`, `GET /me` | anyone / signed in |
 | Masters | `GET /masters`, `POST /masters/:kind`, `PATCH /masters/:kind/:id` | read: signed in; change: *masters* |
 | Student register | `GET /students`, `GET /students/:usn`, `POST /students/import` | read: *search*; import: *masters* |
-| Users | `GET /users`, `POST /users`, `PATCH /users/:id`, `POST /users/:id/reset-password` | *users* |
+| Documents | `GET /documents`, `/documents/students`, `/documents/facets`, `/documents/:id`, `/documents/:id/pages/:n` | *search* |
+| | `POST /read`, `POST /documents/check`, `POST /documents` | *upload* |
+| | `PATCH /documents/:id`; `POST /documents/approve`; `DELETE /documents/:id` | *editmeta*; *approve*; *delete* |
+| | `GET /documents/:id/file`; `POST /documents/:id/print` | *download*; *print* |
+| Assistant | `GET /assistant`, `POST /assistant`, `GET /documents/similar` | *search* |
+| Reports | `GET /dashboard`, `GET /reports` | *reports* |
+| Users | `GET /users`, `POST /users`, `PATCH /users/:id`, `DELETE /users/:id`, `POST /users/:id/reset-password` | *users* |
 | Permissions | `GET /permissions`, `PUT /permissions/:role/:perm` | *users* |
-| Settings | `GET /settings`, `PUT /settings/:key` | *storage* |
+| Settings | `GET /settings`, `PUT /settings/:key`, `POST /backup` | *storage* |
 | Audit log | `GET /audit`, `GET /audit/actions` | *audit* |
 
 `:kind` is `departments`, `programs`, `doc-types` or `meta-fields`. Masters are never deleted, only switched
@@ -91,10 +135,22 @@ SQLite, through Node's built-in driver, in `DATA_DIR/dedms.sqlite`. The tables a
 `src/schema.js` as a list of numbered changes; to alter the database later, add a new entry at the end.
 All database access goes through `src/db.js`.
 
+## Sample data
+
+```bash
+npm run sample -- add 10000      # made-up students, with about two documents each
+npm run sample -- remove         # takes all sample data out again, and nothing else
+```
+
+It refuses to add to a database that holds real records. The text comes with the samples and is not read by OCR.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-Each test starts the real application on a throwaway in-memory database and talks to it over HTTP.
+Each test starts the real application on a throwaway database and talks to it over HTTP.
+
+`npm run bench -- <empty folder> 1000000` fills a database with a million made-up documents and times searches,
+the dashboard, a report and 50 searches at once. It measures details and text only, not opening scans.

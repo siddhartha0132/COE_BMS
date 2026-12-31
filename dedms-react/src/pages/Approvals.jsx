@@ -1,67 +1,74 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon';
 import FormModal from '../components/FormModal';
 import { DocWhat, DocWho, Empty, PageHead, Pager, StatusBadge, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
-import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { approveDocs, rejectDoc } from '../store/actions';
-import { deptOf, userOf } from '../lib/lookups';
-import { count, dmy, dtm } from '../lib/format';
+import { api } from '../lib/api';
+import { useApi } from '../lib/useApi';
+import { deptOf } from '../lib/lookups';
+import { count, dmy, dtm, num } from '../lib/format';
 
 const TABS = ['pending', 'approved', 'rejected'];
 const PAGE_SIZE = 25;
 
 export default function Approvals() {
-  const db = useDB();
-  const { user } = useSession();
+  const { refresh } = useSession();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const tab = TABS.includes(params.get('tab')) ? params.get('tab') : 'pending';
   const [picked, setPicked] = useState(() => new Set());
+  const [everything, setEverything] = useState(null);  // when "select all" covers every page: the time the list was shown
   const [rejecting, setRejecting] = useState(null);
   const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
 
-  const pending = db.docs.filter((d) => d.status === 'Pending').sort((a, b) => a.uploaded - b.uploaded);
-  const approved = db.docs.filter((d) => d.status === 'Approved' && d.approvedAt).sort((a, b) => b.approvedAt - a.approvedAt).slice(0, 25);
-  const rejected = db.docs.filter((d) => d.status === 'Rejected').sort((a, b) => b.uploaded - a.uploaded);
-  const chosen = pending.filter((d) => picked.has(d.id));
-  const current = Math.min(page, Math.max(1, Math.ceil(pending.length / PAGE_SIZE)));
-  const pendingRows = pending.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+  const query = { pending: { status: 'Pending', sort: 'uploaded', dir: 'asc', page }, approved: { status: 'Approved', sort: 'approved' }, rejected: { status: 'Rejected', page } }[tab];
+  const { data, error, reload } = useApi('/documents?' + new URLSearchParams({ ...query, size: PAGE_SIZE }));
+  const rows = (data && data.documents.filter((d) => d.status === query.status)) || [];
+  const [shownAt, setShownAt] = useState('');
+  useEffect(() => { setShownAt(new Date().toISOString()); }, [data]);
+  const total = data ? data.total : 0;
+  const pageDone = rows.length > 0 && rows.every((d) => picked.has(d.id));
 
-  const toggle = (id, on) => setPicked((old) => { const next = new Set(old); if (on) next.add(id); else next.delete(id); return next; });
-  const approveOne = (id) => { approveDocs([id], user.id); toggle(id, false); toast(`${id} approved. It is now visible in search.`, 'ok'); };
-  const approveChosen = () => {
-    approveDocs(chosen.map((d) => d.id), user.id);
-    toast(`${count(chosen.length, 'document')} approved.`, 'ok');
-    setPicked(new Set());
+  const clear = () => { setPicked(new Set()); setEverything(null); };
+  const turn = (p) => { setPage(p); window.scrollTo(0, 0); };
+  const toggle = (id, on) => { setEverything(null); setPicked((old) => { const next = new Set(old); if (on) next.add(id); else next.delete(id); return next; }); };
+  const act = async (path, body, done) => {
+    setBusy(true);
+    let ok = true;
+    try { done(await api(path, { method: 'POST', body })); clear(); if (rows.length <= 1) setPage(1); reload(); refresh().catch(() => {}); } catch (err) { toast(err.message, 'bad'); ok = false; }
+    setBusy(false);
+    return ok;
   };
+  const approveOne = (id) => act('/documents/approve', { ids: [id] }, () => toast(`${id} approved. It is now visible in search.`, 'ok'));
+  const approveChosen = () => act('/documents/approve', everything ? { all: true, before: everything } : { ids: [...picked] }, (r) => toast(`${count(r.approved, 'document')} approved.`, 'ok'));
 
   const dept = (d) => (deptOf(d.dept) || {}).short || 'All';
   const open = (d) => <Link className="btn btn-sm btn-light" to={'/doc/' + d.id}>Open</Link>;
 
   let table;
-  if (tab === 'pending' && pending.length) {
+  if (tab === 'pending' && rows.length) {
     table = (
       <table className="tbl">
         <thead>
           <tr>
             <th className="c">
-              <input type="checkbox" aria-label={`Select all ${pending.length} pending`} title={`Select all ${pending.length} pending`} checked={chosen.length === pending.length}
-                onChange={(e) => setPicked(new Set(e.target.checked ? pending.map((d) => d.id) : []))} />
+              <input type="checkbox" aria-label="Select this page" title="Select this page" checked={pageDone}
+                onChange={(e) => { setEverything(null); setPicked(new Set(e.target.checked ? rows.map((d) => d.id) : [])); }} />
             </th>
             <th>Document</th><th>Student / title</th><th>Dept</th><th>Uploaded by</th><th>Uploaded</th><th>Cross-check</th><th className="num">OCR</th><th />
           </tr>
         </thead>
         <tbody>
-          {pendingRows.map((d) => (
+          {rows.map((d) => (
             <tr key={d.id}>
               <td className="c"><input type="checkbox" aria-label={'Select ' + d.id} checked={picked.has(d.id)} onChange={(e) => toggle(d.id, e.target.checked)} /></td>
               <td><DocWhat doc={d} /></td>
               <td><DocWho doc={d} /></td>
               <td>{dept(d)}</td>
-              <td>{userOf(d.by).name}</td>
+              <td>{d.by}</td>
               <td className="tnum">{dtm(d.uploaded)}</td>
               <td>
                 {d.xcheck === 'Verified' && <StatusBadge status="Approved" label="Verified" />}
@@ -75,7 +82,7 @@ export default function Approvals() {
               <td>
                 <span className="rowacts">
                   {open(d)}
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => approveOne(d.id)}>Approve</button>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => approveOne(d.id)}>Approve</button>
                   <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => setRejecting(d.id)}>Reject</button>
                 </span>
               </td>
@@ -84,30 +91,30 @@ export default function Approvals() {
         </tbody>
       </table>
     );
-  } else if (tab === 'approved' && approved.length) {
+  } else if (tab === 'approved' && rows.length) {
     table = (
       <table className="tbl">
         <thead><tr><th>Document</th><th>Student / title</th><th>Dept</th><th>Uploaded by</th><th>Approved by</th><th>Approved</th><th /></tr></thead>
         <tbody>
-          {approved.map((d) => (
+          {rows.map((d) => (
             <tr key={d.id}>
               <td><DocWhat doc={d} /></td><td><DocWho doc={d} /></td><td>{dept(d)}</td>
-              <td>{userOf(d.by).name}</td><td>{userOf(d.approvedBy).name}</td><td className="tnum">{dtm(d.approvedAt)}</td>
+              <td>{d.by}</td><td>{d.approvedBy}</td><td className="tnum">{dtm(d.approvedAt)}</td>
               <td><span className="rowacts">{open(d)}</span></td>
             </tr>
           ))}
         </tbody>
       </table>
     );
-  } else if (tab === 'rejected' && rejected.length) {
+  } else if (tab === 'rejected' && rows.length) {
     table = (
       <table className="tbl">
         <thead><tr><th>Document</th><th>Student / title</th><th>Uploaded by</th><th>Reason</th><th /></tr></thead>
         <tbody>
-          {rejected.map((d) => (
+          {rows.map((d) => (
             <tr key={d.id}>
               <td><DocWhat doc={d} /></td><td><DocWho doc={d} /></td>
-              <td>{userOf(d.by).name}<span className="sub tnum">{dmy(d.uploaded)}</span></td>
+              <td>{d.by}<span className="sub tnum">{dmy(d.uploaded)}</span></td>
               <td>{d.rejectReason}</td>
               <td><span className="rowacts">{open(d)}</span></td>
             </tr>
@@ -122,21 +129,22 @@ export default function Approvals() {
       <PageHead title="Approvals" sub="Uploads stay hidden from viewers until an administrator approves them."
         actions={tab === 'pending' && (
           <>
-            <span className="muted">{chosen.length} selected</span>
-            <button type="button" className="btn btn-primary" disabled={!chosen.length} onClick={approveChosen}><Icon name="check" />Approve selected</button>
+            <span className="muted">{num(everything ? total : picked.size)} selected</span>
+            {pageDone && !everything && total > rows.length && <button type="button" className="btn btn-light" onClick={() => setEverything(shownAt)}>Select all {num(total)}</button>}
+            <button type="button" className="btn btn-primary" disabled={busy || !(everything || picked.size)} onClick={approveChosen}><Icon name="check" />Approve selected</button>
           </>
         )} />
 
-      <Tabs value={tab} onChange={(t) => setParams(t === 'pending' ? {} : { tab: t })}
-        items={[['pending', 'Pending', pending.length], ['approved', 'Recently approved'], ['rejected', 'Rejected', rejected.length]]} />
+      <Tabs value={tab} onChange={(t) => { setParams(t === 'pending' ? {} : { tab: t }); setPage(1); clear(); }}
+        items={[['pending', 'Pending'], ['approved', 'Recently approved'], ['rejected', 'Rejected']]} />
       <div className="tabpanel">
         {table ? (
           <>
             <div className="tablewrap">{table}</div>
-            {tab === 'pending' && <Pager total={pending.length} page={current} size={PAGE_SIZE} onPage={(p) => { setPage(p); window.scrollTo(0, 0); }} />}
+            {tab !== 'approved' && <Pager total={total} page={page} size={PAGE_SIZE} onPage={turn} />}
           </>
-        ) : (
-          <Empty title={tab === 'pending' ? 'Nothing is waiting for approval' : 'Nothing to show'}>
+        ) : (data || error) && (
+          <Empty title={error || (tab === 'pending' ? 'Nothing is waiting for approval' : 'Nothing to show')}>
             {tab === 'pending' && <p>New uploads will appear here.</p>}
           </Empty>
         )}
@@ -145,7 +153,7 @@ export default function Approvals() {
       {rejecting && (
         <FormModal title={'Reject ' + rejecting} intro="The uploader sees this reason and can upload a corrected scan." submit="Reject upload" danger
           fields={[{ key: 'reason', label: 'Reason', type: 'textarea', required: true, placeholder: 'e.g. Scan is cut off at the bottom' }]}
-          onSubmit={(v) => { rejectDoc(rejecting, user.id, v.reason); toggle(rejecting, false); toast(`${rejecting} rejected.`); }}
+          onSubmit={(v) => act(`/documents/${rejecting}/reject`, v, () => toast(`${rejecting} rejected.`))}
           onClose={() => setRejecting(null)} />
       )}
     </>

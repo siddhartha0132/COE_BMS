@@ -8,6 +8,7 @@ export const ROLE = { super: 'Super Administrator', admin: 'Administrator / Uplo
 export const NAV = [
   { to: 'dashboard', label: 'Dashboard', perm: 'reports' },
   { to: 'search', label: 'Search', perm: 'search' },
+  { to: 'assistant', label: 'Assistant', perm: 'search' },
   { to: 'upload', label: 'Upload', perm: 'upload' },
   { to: 'approvals', label: 'Approvals', perm: 'approve' },
   { to: 'reports', label: 'Reports', perm: 'reports' },
@@ -38,23 +39,6 @@ export const progOf = (code) => db.programs.find((p) => p.code === code);
 export const progShort = (code) => (progOf(code) ? progOf(code).short : code || '');
 export const typeByCode = (code) => db.docTypes.find((t) => t.code === code);
 export const typeOf = (doc) => typeByCode(doc.type) || { code: doc.type, name: doc.type, link: 'student' };
-export const userOf = (id) =>
-  id === 'system' ? { name: 'System', role: 'system' } : db.users.find((u) => u.id === id) || { name: 'Unknown', role: '' };
-export const userByEmail = (email) => {
-  const wanted = String(email || '').trim().toLowerCase();
-  return db.users.find((u) => u.email.toLowerCase() === wanted);
-};
-/** True if this account must also enter the one-time code emailed at sign-in (its own switch, or the policy in Settings). */
-export function needsEmailCode(user) {
-  const policy = db.settings.security.mfa;
-  return Boolean(user.mfa) || policy === 'all' || (policy === 'staff' && user.role !== 'viewer') || (policy === 'super' && user.role === 'super');
-}
-export const studentByUsn = (usn) => {
-  const wanted = String(usn || '').trim().toUpperCase();
-  return db.students.find((s) => s.usn === wanted);
-};
-export const docById = (id) => db.docs.find((d) => d.id === id && d.status !== 'Deleted');
-
 /* ── Metadata fields ──
    Which fields a document carries depends on what its type is linked to:
    one student, a department and batch, or the whole college. */

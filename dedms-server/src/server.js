@@ -1,15 +1,28 @@
 /* Starts the DEDMS backend. Settings come from the environment; see .env.example. */
+import { readFileSync } from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { openDatabase } from './db.js';
 import { createApp } from './app.js';
-import { readConfig } from './util.js';
+import { createBackup } from './backup.js';
+import { openFiles } from './files.js';
+import { openLlm } from './llm.js';
+import { createIndex } from './passages.js';
+import { logMailer, readConfig, smtpMailer } from './util.js';
 
 const config = readConfig();
 const db = openDatabase(path.join(config.dataDir, 'dedms.sqlite'));
-const app = createApp({ db, config });
+const files = openFiles(path.join(config.dataDir, 'files'), config.keyFile);
+const backup = createBackup({ db, files, dir: config.backupDir });
+const llm = openLlm(config);
+const index = createIndex({ db, llm });
+const app = createApp({ db, config, files, backup, llm, index, mailer: config.smtpUrl ? smtpMailer(config) : logMailer });
+backup.schedule();
+index.schedule();
 
-const server = app.listen(config.port, config.host, () => {
-  console.log(`DEDMS backend on http://${config.host}:${config.port}  (data in ${path.resolve(config.dataDir)})`);
+const web = config.tlsCert ? https.createServer({ cert: readFileSync(config.tlsCert), key: readFileSync(config.tlsKey) }, app) : app;
+const server = web.listen(config.port, config.host, () => {
+  console.log(`DEDMS backend on ${config.tlsCert ? 'https' : 'http'}://${config.host}:${config.port}  (data in ${path.resolve(config.dataDir)})`);
   if (!db.get("SELECT 1 AS x FROM users WHERE role = 'super' AND active = 1")) {
     console.log('No Super Administrator exists yet. Create one with:  npm run setup -- --email you@college --name "Your Name"');
   }

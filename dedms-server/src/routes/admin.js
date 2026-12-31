@@ -1,8 +1,8 @@
 /* Administration: user accounts, what each role may do, system settings, and the audit log.
      GET   /api/users                        POST /api/users              PATCH /api/users/:id
-     POST  /api/users/:id/reset-password
+     POST  /api/users/:id/reset-password     DELETE /api/users/:id
      GET   /api/permissions                  PUT  /api/permissions/:role/:perm
-     GET   /api/settings                     PUT  /api/settings/:key
+     GET   /api/settings                     PUT  /api/settings/:key     POST /api/backup
      GET   /api/audit                        GET  /api/audit/actions */
 import { Router } from 'express';
 import { endAllSessions, hashPassword, publicUser, requirePerm, temporaryPassword } from '../auth.js';
@@ -12,7 +12,7 @@ import { Invalid, audit, choice, email, flag, paging, text, whole } from '../uti
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const ROLE_NAME = { super: 'Super Administrator', admin: 'Administrator / Uploader', viewer: 'Viewer' };
 
-export function adminRoutes({ db }) {
+export function adminRoutes({ db, backup, changed }) {
   const router = Router();
   const userById = (id) => db.get('SELECT * FROM users WHERE id = ?', Number(id)) || (() => { throw fail(404, 'No such user'); })();
   const department = (value) => {
@@ -77,6 +77,17 @@ export function adminRoutes({ db }) {
     res.json({ temporaryPassword: password });
   });
 
+  // Only an account that has filed or approved nothing can go; otherwise its documents would lose their uploader.
+  router.delete('/users/:id', requirePerm('users'), (req, res) => {
+    const user = userById(req.params.id);
+    if (user.id === req.user.id) throw fail(403, 'You cannot delete your own account');
+    if (user.role === 'super' && user.active === 1 && otherSupers(user.id) === 0) throw fail(409, 'This is the only Super Administrator. Make another one first.');
+    if (db.get('SELECT 1 AS x FROM documents WHERE uploaded_by = ? OR approved_by = ? LIMIT 1', user.id, user.id)) throw fail(409, `${user.name} has uploaded or approved documents. Deactivate the account instead.`);
+    db.run('DELETE FROM users WHERE id = ?', user.id);
+    audit(db, req, 'User change', { target: `user:${user.id}`, detail: `Deleted user ${user.email} (${ROLE_NAME[user.role]})` });
+    res.json({ ok: true });
+  });
+
   /* ── What each role may do ── */
   const matrix = () => {
     const rows = db.all('SELECT role, perm, allowed FROM role_permissions');
@@ -103,14 +114,14 @@ export function adminRoutes({ db }) {
       lockMinutes: whole(b.lockMinutes ?? 15, 'Lock duration', { min: 1, max: 1440 }),
       mfa: choice(b.mfa, 'Multi-factor authentication', ['off', 'super', 'staff', 'all']), sessionMin: whole(b.sessionMin, 'Session timeout', { min: 5, max: 720 }),
     }),
-    storage: (b) => ({ mode: choice(b.mode, 'Storage', ['onprem', 'cloud', 'hybrid']), capacityGB: whole(b.capacityGB, 'Capacity', { min: 1, max: 1000000 }) }),
+    storage: (b) => ({ mode: b.mode === 'onprem' ? b.mode : (() => { throw new Invalid('Cloud storage is not connected. Only on-premise storage is available.'); })(), capacityGB: whole(b.capacityGB, 'Capacity', { min: 1, max: 1000000 }) }),
     backup: (b) => {
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.time))) throw new Invalid('Backup time must look like 23:00');
       return { time: b.time, keepDaily: whole(b.keepDaily, 'Daily backups kept', { min: 1, max: 3650 }), keepMonthly: whole(b.keepMonthly, 'Monthly backups kept', { min: 0, max: 600 }) };
     },
   };
   router.get('/settings', requirePerm('storage'), (req, res) => {
-    res.json(Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, db.setting(key)])));
+    res.json({ ...Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, db.setting(key)])), lastBackup: backup.last(), usedKB: changed.usedKB() });
   });
   router.put('/settings/:key', requirePerm('storage'), (req, res) => {
     const read = SETTINGS[req.params.key];
@@ -119,6 +130,12 @@ export function adminRoutes({ db }) {
     db.run('UPDATE settings SET value = ? WHERE key = ?', JSON.stringify(value), req.params.key);
     audit(db, req, 'Settings change', { detail: `${req.params.key} settings updated` });
     res.json(value);
+  });
+
+  router.post('/backup', requirePerm('storage'), async (req, res) => {
+    const { ok, detail } = await backup.run(req);
+    if (!ok) throw fail(503, `The backup failed: ${detail}`);
+    res.json(backup.last());
   });
 
   /* ── Audit log (read only) ── */

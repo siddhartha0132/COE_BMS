@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon';
 
@@ -32,11 +32,12 @@ function Field({ f }) {
 /**
  * A dialog with a form, used for every add / edit / confirm step.
  * fields: [{ key, label, type: text|number|select|textarea|check, value, options, required, readonly, placeholder, hint }]
- * onSubmit(values) may return false to keep the dialog open (for example when a code is already taken).
+ * onSubmit(values) may be async, and may return false to keep the dialog open (for example when a code is already taken).
  */
 export default function FormModal({ title, intro, fields = [], submit = 'Save', danger = false, onSubmit, onClose }) {
   const formRef = useRef(null);
   const closeRef = useRef(onClose);
+  const [busy, setBusy] = useState(false);
   useEffect(() => { closeRef.current = onClose; });
 
   useEffect(() => {
@@ -48,14 +49,17 @@ export default function FormModal({ title, intro, fields = [], submit = 'Save', 
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const values = {};
     Array.from(e.currentTarget.elements).forEach((el) => {
       if (!el.name) return;
       values[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
     });
-    if (onSubmit(values) !== false) onClose();
+    setBusy(true);
+    const done = await onSubmit(values);
+    setBusy(false);
+    if (done !== false) onClose();
   };
 
   return createPortal(
@@ -72,7 +76,7 @@ export default function FormModal({ title, intro, fields = [], submit = 'Save', 
           </div>
           <div className="modal-f">
             <button type="button" className="btn btn-light" onClick={onClose}>Cancel</button>
-            <button className={'btn ' + (danger ? 'btn-danger' : 'btn-primary')}>{submit}</button>
+            <button disabled={busy} className={'btn ' + (danger ? 'btn-danger' : 'btn-primary')}>{submit}</button>
           </div>
         </form>
       </div>

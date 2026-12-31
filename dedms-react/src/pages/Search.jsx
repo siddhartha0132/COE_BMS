@@ -3,56 +3,22 @@ import Icon from '../components/Icon';
 import { DocWhat, DocWho, Empty, PageHead, Pager, StatusBadge } from '../components/ui';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { deptOf, isOn, progShort, studentByUsn, typeByCode, typeOf } from '../lib/lookups';
+import { useApi } from '../lib/useApi';
+import { deptOf, isOn, progShort, typeByCode } from '../lib/lookups';
 import { semestersDue } from '../lib/students';
-import { count, dmy, num, uniq } from '../lib/format';
+import { count, dmy, num } from '../lib/format';
 
 const PAGE_SIZE = 15;
-const CORE_FILTERS = ['kw', 'name', 'usn', 'dept', 'prog', 'batch', 'sem', 'type', 'ay', 'status'];
-const LABELS = { kw: 'Keyword', name: 'Student name', usn: 'USN', dept: 'Department', prog: 'Program', batch: 'Batch', sem: 'Semester', type: 'Document type', ay: 'Academic year', status: 'Status' };
+const CORE_FILTERS = ['kw', 'name', 'usn', 'dept', 'prog', 'batch', 'sem', 'type', 'ay', 'from', 'to', 'status'];
+const LABELS = { kw: 'Keyword', name: 'Student name', usn: 'USN', dept: 'Department', prog: 'Program', batch: 'Batch', sem: 'Semester', type: 'Document type', ay: 'Academic year', from: 'Uploaded from', to: 'Uploaded up to', status: 'Status' };
 
-const SORT_VALUE = {
-  type: (d) => typeOf(d).name,
-  who: (d) => (d.name || d.title).toLowerCase(),
-  dept: (d) => d.dept || '~',
-  prog: (d) => d.prog || '~',
-  batch: (d) => d.batch || 0,
-  sem: (d) => d.sem || 0,
-  uploaded: (d) => +d.uploaded,
-  status: (d) => d.status,
-};
+const SORTS = ['type', 'who', 'dept', 'prog', 'batch', 'sem', 'uploaded', 'status'];
 
-function filterDocs(docs, q, custom) {
-  const words = (q.kw || '').toLowerCase().split(/\s+/).filter(Boolean);
-  const name = (q.name || '').toLowerCase();
-  const usn = (q.usn || '').toLowerCase();
-  return docs.filter((d) => {
-    if (words.length) {
-      const dp = deptOf(d.dept);
-      const hay = [d.id, typeOf(d).name, d.name, d.usn, d.title, dp ? `${dp.name} ${dp.short}` : ''].join(' ').toLowerCase();
-      if (words.some((w) => !hay.includes(w))) return false;
-    }
-    if (name && !d.name.toLowerCase().includes(name)) return false;
-    if (usn && !d.usn.toLowerCase().includes(usn)) return false;
-    if (q.dept && d.dept !== q.dept) return false;
-    if (q.prog && d.prog !== q.prog) return false;
-    if (q.batch && String(d.batch) !== q.batch) return false;
-    if (q.sem && String(d.sem) !== q.sem) return false;
-    if (q.type && d.type !== q.type) return false;
-    if (q.ay && d.ay !== q.ay) return false;
-    if (q.status && d.status !== q.status) return false;
-    return custom.every((m) => {
-      const want = (q['x_' + m.key] || '').toLowerCase();
-      return !want || String((d.extra || {})[m.key] || '').toLowerCase().includes(want);
-    });
-  });
-}
-
-function TextFilter({ name, label, value, placeholder, className }) {
+function TextFilter({ name, label, value, placeholder, className, type = 'text' }) {
   return (
     <div className={'fld' + (className ? ' ' + className : '')}>
       <label htmlFor={'q_' + name}>{label}</label>
-      <input id={'q_' + name} name={name} type="text" defaultValue={value || ''} placeholder={placeholder} />
+      <input id={'q_' + name} name={name} type={type} defaultValue={value || ''} placeholder={placeholder} />
     </div>
   );
 }
@@ -68,6 +34,25 @@ function SelectFilter({ name, label, value, options }) {
   );
 }
 
+/** Documents about the same thing as the keyword, whatever words they use. Shows nothing if the models are not running. */
+function Similar({ query }) {
+  const { data } = useApi('/documents/similar?' + query);
+  if (!data || !data.documents.length) return null;
+  return (
+    <section className="card" style={{ marginTop: 20 }} aria-labelledby="similar">
+      <div className="card-h"><h2 id="similar">Related by meaning</h2></div>
+      <ul className="similar">
+        {data.documents.map((d) => (
+          <li key={d.id}>
+            <Link to={'/doc/' + d.id}>{(typeByCode(d.type) || {}).name}{d.sem ? ` · Semester ${d.sem}` : ''} · {d.name || d.title}</Link>
+            <p className="muted">{d.snippet}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /**
  * Two views of the same search: one row per document, or one row per student (their file).
  * Filters, view, sort order and page number all live in the URL, so a search can be bookmarked
@@ -75,7 +60,7 @@ function SelectFilter({ name, label, value, options }) {
  */
 export default function Search() {
   const db = useDB();
-  const { can, visibleDocs } = useSession();
+  const { can } = useSession();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
@@ -86,44 +71,16 @@ export default function Search() {
   const active = Object.keys(q);
 
   const view = params.get('view') === 'students' ? 'students' : 'docs';
-  const sortKey = SORT_VALUE[params.get('sort')] ? params.get('sort') : 'uploaded';
+  const sortKey = SORTS.includes(params.get('sort')) ? params.get('sort') : 'uploaded';
   const dir = params.get('dir') ? (params.get('dir') === 'asc' ? 1 : -1) : sortKey === 'uploaded' ? -1 : 1;
   const staff = can('upload') || can('approve');
 
-  const all = visibleDocs();
-  const value = SORT_VALUE[sortKey];
-  const list = filterDocs(all, q, custom).sort((a, b) => {
-    const x = value(a);
-    const y = value(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * dir || b.uploaded - a.uploaded;
-  });
-
-  // Student view: one row per student, with how many of the matching documents are theirs.
-  const groups = [];
-  if (view === 'students') {
-    const byUsn = new Map();
-    list.forEach((d) => {
-      if (!d.usn) return;
-      let g = byUsn.get(d.usn);
-      if (!g) { g = { usn: d.usn, name: d.name, dept: d.dept, batch: d.batch, docs: 0 }; byUsn.set(d.usn, g); groups.push(g); }
-      g.docs += 1;
-    });
-  }
-  const gradeCards = new Map();      // USN -> semesters with a grade card on file
-  if (view === 'students') {
-    all.forEach((d) => {
-      if (d.type !== 'GC' || !d.usn || !d.sem || d.status === 'Rejected') return;
-      if (!gradeCards.has(d.usn)) gradeCards.set(d.usn, new Set());
-      gradeCards.get(d.usn).add(d.sem);
-    });
-  }
-
-  const total = view === 'students' ? groups.length : list.length;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const page = Math.min(pages, Math.max(1, Number(params.get('page')) || 1));
-  const from = (page - 1) * PAGE_SIZE;
-  const rows = list.slice(from, from + PAGE_SIZE);
-  const studentRows = groups.slice(from, from + PAGE_SIZE);
+  const page = Math.max(1, Number(params.get('page')) || 1);
+  const { data, error } = useApi(`/documents${view === 'students' ? '/students' : ''}?` + new URLSearchParams({ ...q, sort: sortKey, dir: dir > 0 ? 'asc' : 'desc', page, size: PAGE_SIZE }));
+  const { data: facets = { batches: [], years: [] } } = useApi('/documents/facets');
+  const total = data ? data.total : 0;
+  const rows = (view === 'docs' && data && data.documents) || [];
+  const studentRows = (view === 'students' && data && data.students) || [];
 
   const go = (nextQ, { sort = sortKey, d = dir, p = 1, v = view } = {}) => {
     const next = new URLSearchParams();
@@ -150,8 +107,6 @@ export default function Search() {
     return v;
   };
 
-  const batches = uniq(all.map((d) => d.batch).filter(Boolean)).sort().reverse();
-  const years = uniq(all.map((d) => d.ay).filter(Boolean)).sort().reverse();
   const statuses = ['Approved', 'Pending', 'Rejected', ...(can('delete') ? ['Archived'] : [])];
 
   const sortHead = (k, label) => (
@@ -165,8 +120,8 @@ export default function Search() {
     ...(staff ? [['status', 'Status']] : [])];
 
   const summary = view === 'students'
-    ? <><strong>{count(groups.length, 'student')}</strong> with {active.length ? 'matching documents' : 'documents on file'}</>
-    : <><strong>{count(list.length, 'document')}</strong> {active.length ? (list.length === 1 ? 'matches' : 'match') + ' these filters' : staff ? 'in total, all statuses' : 'in the repository'}</>;
+    ? <><strong>{count(total, 'student')}</strong> with {active.length ? 'matching documents' : 'documents on file'}</>
+    : <><strong>{count(total, 'document')}</strong> {active.length ? (total === 1 ? 'matches' : 'match') + ' these filters' : staff ? 'in total, all statuses' : 'in the repository'}</>;
 
   return (
     <>
@@ -176,15 +131,17 @@ export default function Search() {
       <form className="card" style={{ marginBottom: 20 }} onSubmit={onSubmit} key={filterKeys.map((k) => q[k] || '').join('|')}>
         <div className="card-b">
           <div className="filters">
-            <TextFilter name="kw" label="Keyword" value={q.kw} placeholder="Any word: name, USN, title, document ID" className="span2" />
+            <TextFilter name="kw" label="Keyword" value={q.kw} placeholder="Any word: name, USN, title, document ID, scanned text" className="span2" />
             <TextFilter name="name" label="Student name" value={q.name} placeholder="e.g. Sahana" />
             <TextFilter name="usn" label="USN / Register number" value={q.usn} placeholder="e.g. 1BM20CS001" />
             <SelectFilter name="dept" label="Department" value={q.dept} options={db.departments.filter(isOn).map((d) => [d.code, `${d.short} · ${d.name}`])} />
             <SelectFilter name="prog" label="Program" value={q.prog} options={db.programs.filter(isOn).map((p) => [p.code, p.name])} />
-            <SelectFilter name="batch" label="Batch (year of admission)" value={q.batch} options={batches.map((b) => [b, b])} />
+            <SelectFilter name="batch" label="Batch (year of admission)" value={q.batch} options={facets.batches.map((b) => [b, b])} />
             <SelectFilter name="sem" label="Semester" value={q.sem} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, 'Semester ' + n])} />
             <SelectFilter name="type" label="Document type" value={q.type} options={db.docTypes.filter(isOn).map((t) => [t.code, t.name])} />
-            <SelectFilter name="ay" label="Academic year" value={q.ay} options={years.map((y) => [y, y])} />
+            <SelectFilter name="ay" label="Academic year" value={q.ay} options={facets.years.map((y) => [y, y])} />
+            <TextFilter name="from" label="Uploaded from" type="date" value={q.from} />
+            <TextFilter name="to" label="Uploaded up to" type="date" value={q.to} />
             {staff && <SelectFilter name="status" label="Status" value={q.status} options={statuses.map((s) => [s, s])} />}
             {custom.map((m) => <TextFilter key={m.key} name={'x_' + m.key} label={m.label} value={q['x_' + m.key]} />)}
           </div>
@@ -244,9 +201,9 @@ export default function Search() {
               <thead><tr><th>Student</th><th>Email</th><th>Dept</th><th>Batch</th><th className="num">{active.length ? 'Matching documents' : 'Documents'}</th><th>Grade cards</th><th /></tr></thead>
               <tbody>
                 {studentRows.map((g) => {
-                  const student = studentByUsn(g.usn);
+                  const student = g.register;
                   const due = student ? semestersDue(student) : 0;
-                  const have = student ? [...(gradeCards.get(g.usn) || [])].filter((sem) => sem <= due).length : 0;
+                  const have = student ? g.gradeCards.filter((sem) => sem <= due).length : 0;
                   return (
                     <tr key={g.usn} className="click" tabIndex={0} onClick={() => navigate('/student/' + g.usn)}
                       onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/student/' + g.usn); }}>
@@ -269,13 +226,14 @@ export default function Search() {
 
         {total > 0
           ? <Pager total={total} page={page} size={PAGE_SIZE} onPage={(p) => { go(q, { p }); window.scrollTo(0, 0); }} />
-          : (
-            <Empty title={view === 'students' ? 'No students match these filters' : 'No documents match these filters'}>
-              <p>Check the USN or remove a filter and try again.</p>
-              <button type="button" className="btn btn-light" onClick={() => go({})}>Clear all filters</button>
+          : (data || error) && (
+            <Empty title={error || (view === 'students' ? 'No students match these filters' : active.length ? 'No documents match these filters' : 'No documents yet')}>
+              {active.length > 0 && <><p>Check the USN or remove a filter and try again.</p>
+              <button type="button" className="btn btn-light" onClick={() => go({})}>Clear all filters</button></>}
             </Empty>
           )}
       </div>
+      {view === 'docs' && page === 1 && q.kw && <Similar key={params.toString()} query={new URLSearchParams(q).toString()} />}
     </>
   );
 }

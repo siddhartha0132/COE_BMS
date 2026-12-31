@@ -86,7 +86,7 @@ export function authRoutes({ db, config, mailer }) {
     const problem = passwordProblem(next, db.setting('security'));
     if (problem) throw new Invalid(problem);
     if (next === current) throw new Invalid('The new password must be different from the current one');
-    db.run('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', await hashPassword(next), req.user.id);
+    db.run('UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = ? WHERE id = ?', await hashPassword(next), now(), req.user.id);
     // Every other browser of this account is signed out; this one stays in.
     db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', req.user.id, req.sessionId);
     audit(db, req, 'Password changed');

@@ -1,35 +1,54 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Icon from '../components/Icon';
 import { Empty, PageHead, Pager } from '../components/ui';
 import { useToast } from '../components/Toasts';
-import { useDB } from '../store/store';
-import { ROLE, docById, userOf } from '../lib/lookups';
+import { useSession } from '../store/session';
+import { api } from '../lib/api';
+import { ROLE } from '../lib/lookups';
 import { downloadCsv } from '../lib/csv';
-import { DAY, dtm, uniq } from '../lib/format';
+import { dtm } from '../lib/format';
 
 const PAGE_SIZE = 20;
-const TONE = { Approve: 'ok', Reject: 'bad', Delete: 'bad', Archive: 'warn', Upload: 'info', 'Edit metadata': 'info' };
+const TONE = { Approve: 'ok', Reject: 'bad', Delete: 'bad', Archive: 'warn', Upload: 'info', 'Edit metadata': 'info', 'Sign-in failed': 'warn', 'Account locked': 'bad', 'Backup failed': 'bad' };
+const who = (a) => a.name || (a.actor === 'system' ? 'System' : a.actor);      // a deleted account keeps its email here
 
 export default function AuditLog() {
-  const db = useDB();
+  const { can } = useSession();
   const toast = useToast();
   const [filter, setFilter] = useState({ user: '', action: '', range: '30' });
   const [page, setPage] = useState(1);
   const change = (key) => (e) => { setFilter((f) => ({ ...f, [key]: e.target.value })); setPage(1); };
 
-  const now = Date.now();
-  const list = db.audit.filter((a) => (!filter.user || a.user === filter.user)
-    && (!filter.action || a.action === filter.action)
-    && (filter.range === 'all' || now - a.t <= Number(filter.range) * DAY));
-  const current = Math.min(page, Math.max(1, Math.ceil(list.length / PAGE_SIZE)));
-  const rows = list.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
-  const actions = uniq(db.audit.map((a) => a.action)).sort();
+  const [result, setResult] = useState(null);          // { total, entries } from the server
+  const [people, setPeople] = useState([]);
+  const [actions, setActions] = useState([]);
+  const mayListUsers = can('users');
+  const fetchPage = (p, size) => api('/audit?' + new URLSearchParams({ user: filter.user, action: filter.action, days: filter.range === 'all' ? '' : filter.range, page: p, size }));
 
-  const exportCsv = () => {
-    downloadCsv('dedms-audit-log.csv', ['Time', 'User', 'Role', 'Action', 'Document', 'Details', 'IP address'],
-      list.map((a) => { const u = userOf(a.user); return [dtm(a.t), u.name, ROLE[u.role] || '', a.action, a.target, a.detail, a.ip]; }));
-    toast('Audit log exported as CSV.', 'ok');
+  useEffect(() => {
+    let stale = false;                                 // a slower answer to an older filter must not replace this one
+    fetchPage(page, PAGE_SIZE).then((r) => { if (!stale) setResult(r); }, (err) => { if (!stale) toast(err.message, 'bad'); });
+    return () => { stale = true; };
+  }, [filter, page, toast]);
+  useEffect(() => {
+    api('/audit/actions').then(setActions, () => {});
+    if (mayListUsers) api('/users').then(setPeople, () => {});
+  }, [mayListUsers]);
+  const { total, entries: rows } = result || { total: 0, entries: [] };
+
+  const exportCsv = async () => {
+    try {
+      const all = new Map();                           // by id: an entry added meanwhile shifts the pages by one
+      for (let p = 1, pages = 1; p <= pages; p += 1) {
+        const part = await fetchPage(p, 200);
+        pages = Math.ceil(part.total / 200);
+        part.entries.forEach((a) => all.set(a.id, a));
+      }
+      downloadCsv('dedms-audit-log.csv', ['Time', 'User', 'Email', 'Role', 'Action', 'Changed', 'Details', 'IP address'],
+        [...all.values()].map((a) => [dtm(new Date(a.at)), who(a), a.actor, ROLE[a.role] || '', a.action, a.target, a.detail, a.ip]));
+      toast('Audit log exported as CSV.', 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
   };
 
   return (
@@ -41,7 +60,7 @@ export default function AuditLog() {
         <label className="inline">User
           <select value={filter.user} onChange={change('user')}>
             <option value="">Everyone</option>
-            {db.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
             <option value="system">System</option>
           </select>
         </label>
@@ -65,27 +84,24 @@ export default function AuditLog() {
           <>
             <div className="tablewrap">
               <table className="tbl">
-                <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Document</th><th>Details</th><th>IP address</th></tr></thead>
+                <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Changed</th><th>Details</th><th>IP address</th></tr></thead>
                 <tbody>
-                  {rows.map((a, i) => {
-                    const u = userOf(a.user);
-                    return (
-                      <tr key={`${+a.t}-${i}`}>
-                        <td className="tnum">{dtm(a.t)}</td>
-                        <td><strong>{u.name}</strong><span className="sub">{ROLE[u.role] || ''}</span></td>
-                        <td><span className={`badge badge-plain badge-${TONE[a.action] || 'mute'}`}>{a.action}</span></td>
-                        <td className="mono">{a.target ? (docById(a.target) ? <Link to={'/doc/' + a.target}>{a.target}</Link> : a.target) : '–'}</td>
-                        <td>{a.detail || '–'}</td>
-                        <td className="mono">{a.ip || '–'}</td>
-                      </tr>
-                    );
-                  })}
+                  {rows.map((a) => (
+                    <tr key={a.id}>
+                      <td className="tnum">{dtm(new Date(a.at))}</td>
+                      <td><strong>{who(a)}</strong><span className="sub">{ROLE[a.role] || ''}</span></td>
+                      <td><span className={`badge badge-plain badge-${TONE[a.action] || 'mute'}`}>{a.action}</span></td>
+                      <td className="mono">{a.target.startsWith('DOC-') ? <Link to={'/doc/' + a.target}>{a.target}</Link> : a.target || '–'}</td>
+                      <td>{a.detail || '–'}</td>
+                      <td className="mono">{a.ip || '–'}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
-            <Pager total={list.length} page={current} size={PAGE_SIZE} onPage={(p) => { setPage(p); window.scrollTo(0, 0); }} />
+            <Pager total={total} page={page} size={PAGE_SIZE} onPage={(p) => { setPage(p); window.scrollTo(0, 0); }} />
           </>
-        ) : <Empty title="No entries for these filters" />}
+        ) : result && <Empty title="No entries for these filters" />}
       </div>
     </>
   );

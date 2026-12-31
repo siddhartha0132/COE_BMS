@@ -1,9 +1,10 @@
-/* Reads one document: file -> page images -> model -> cleaned fields.
+/* Reads one document: file -> page images -> OCR text (and a model, if one is set) -> cleaned fields.
 
-   The model only reads. Whether the document really belongs to that student is decided afterwards by the
+   This only reads. Whether the document really belongs to that student is decided afterwards by the
    portal's cross-check against the student register, which is plain rules. */
 import { toImages } from './images.js';
 import { ask } from './ollama.js';
+import { answerFromText, recognise } from './ocr.js';
 import { SYSTEM, buildPrompt, buildSchema } from './prompt.js';
 
 export const MODEL = process.env.READER_MODEL || '';
@@ -14,8 +15,8 @@ const USN = /^(\d)([A-Z]{2})(\d{2})([SP]?)([A-Z]{2})(\d{2,3})$/;
 const TO_DIGIT = { O: '0', I: '1', L: '1', Z: '2', S: '5', B: '8' };
 const TO_LETTER = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 8: 'B' };
 // Which positions must be a digit (D) or a letter (L). In a 10-character USN the 8th character is a digit
-// for undergraduates (1BM20CS001) and a letter for postgraduates (1BM21SCS03), so it is left alone (?).
-const SHAPE = { 10: 'DLLDDLL?DD', 11: 'DLLDDLLLDDD' };
+// for undergraduates (1BM20CS001) and a letter for postgraduates (1BM21SCS03), whose 6th is S or P (or a misread 5).
+const shapeOf = (s) => (s.length === 11 ? 'DLLDDLLLDDD' : s.length !== 10 ? '' : /[SP5]/.test(s[5]) ? 'DLLDDLL?DD' : 'DLLDDLLDDD');
 
 /**
  * Tidies a USN as read from a scan. Scans often confuse O with 0, I with 1, S with 5 and B with 8.
@@ -25,7 +26,7 @@ const SHAPE = { 10: 'DLLDDLL?DD', 11: 'DLLDDLLLDDD' };
 export function tidyUsn(raw) {
   const text = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (USN.test(text)) return { usn: text, valid: true, repaired: false };
-  const shape = SHAPE[text.length];
+  const shape = shapeOf(text);
   if (!shape) return { usn: text, valid: false, repaired: false };
   const fixed = [...text].map((ch, i) => (shape[i] === 'L' ? TO_LETTER[ch] || ch : shape[i] === 'D' ? TO_DIGIT[ch] || ch : ch)).join('');
   return USN.test(fixed) ? { usn: fixed, valid: true, repaired: true } : { usn: text, valid: false, repaired: false };
@@ -81,16 +82,21 @@ export function normalise(answer, context) {
   return { fields, sources, confidence };
 }
 
-/** Reads one file. `context` = { types: [{ code, name, link, notes }], departments: [{ code, name }] }. */
+/**
+ * Reads one file. `context` = { types: [{ code, name, link, notes }], departments: [{ code, name }] }.
+ * The text comes from the PDF itself if it has any, otherwise from OCR. The fields are picked out of that
+ * text by rules, unless READER_MODEL names a vision model, which then reads them from the page images.
+ */
 export async function readDocument(buffer, context) {
-  if (!MODEL) {
-    const err = new Error('No model is configured. Set READER_MODEL to an installed vision model.');
-    err.status = 503;
-    throw err;
-  }
   const started = Date.now();
-  const { pages, images } = await toImages(buffer);
-  const schema = buildSchema(context);
-  const answer = await ask({ model: MODEL, system: SYSTEM, prompt: buildPrompt(context, schema), images, schema, numCtx: NUM_CTX, timeoutMs: TIMEOUT_MS });
-  return { ...normalise(answer, context), pages, model: MODEL, ms: Date.now() - started };
+  const { pages, images, text: own } = await toImages(buffer);
+  const { text, confidence } = own.trim().length > 40 ? { text: own, confidence: 99 } : await recognise(images);
+  let answer;
+  if (MODEL) {
+    const schema = buildSchema(context);
+    answer = await ask({ model: MODEL, system: SYSTEM, prompt: buildPrompt(context, schema), images, schema, numCtx: NUM_CTX, timeoutMs: TIMEOUT_MS });
+  } else {
+    answer = answerFromText(text, confidence, context, tidyUsn);
+  }
+  return { ...normalise(answer, context), text, pages, model: MODEL || 'built-in OCR', ms: Date.now() - started };
 }

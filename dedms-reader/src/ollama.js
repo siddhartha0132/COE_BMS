@@ -3,14 +3,15 @@
 
 export const ollamaUrl = (process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/$/, '');
 
-async function call(path, body, timeoutMs) {
+/** `signal`, if given, gives up early; Ollama then stops working on it. */
+export async function call(path, body, timeoutMs, signal) {
   let res;
   try {
     res = await fetch(ollamaUrl + path, {
       method: body ? 'POST' : 'GET',
       headers: body ? { 'content-type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
     });
   } catch (cause) {
     const slow = cause.name === 'TimeoutError';

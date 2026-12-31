@@ -47,6 +47,7 @@ function send(res, status, body) {
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 async function health() {
+  if (!MODEL) return { ok: true, model: 'built-in OCR', waiting: waiting.length, message: '' };
   const out = { ok: false, model: MODEL, ollama: ollamaUrl, ollamaVersion: null, modelInstalled: false, waiting: waiting.length, message: '' };
   try {
     out.ollamaVersion = await version();
@@ -54,8 +55,7 @@ async function health() {
     // "gemma4" matches an installed "gemma4:latest"
     out.modelInstalled = Boolean(MODEL) && models.some((m) => m === MODEL || m === `${MODEL}:latest` || m.split(':')[0] === MODEL);
     out.ok = out.modelInstalled;
-    if (!MODEL) out.message = 'No model is configured. Set READER_MODEL.';
-    else if (!out.modelInstalled) out.message = `The model "${MODEL}" is not installed in Ollama. Run: ollama pull ${MODEL}`;
+    if (!out.modelInstalled) out.message = `The model "${MODEL}" is not installed in Ollama. Run: ollama pull ${MODEL}`;
   } catch (err) {
     out.message = err.message;
   }
@@ -114,6 +114,6 @@ server.listen(PORT, HOST, async () => {
   console.log(`DEDMS reading service on http://${HOST}:${PORT}  (portal allowed from ${ALLOW_ORIGIN})`);
   const state = await health();
   console.log(state.ok
-    ? `Ready: Ollama ${state.ollamaVersion}, model ${MODEL}, reading ${AT_ONCE} file(s) at a time.`
+    ? `Ready: ${MODEL ? `Ollama ${state.ollamaVersion}, model ${MODEL}` : state.model}, reading ${AT_ONCE} file(s) at a time.`
     : `Not ready: ${state.message}`);
 });

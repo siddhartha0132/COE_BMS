@@ -116,6 +116,89 @@ export const MIGRATIONS = [
     value TEXT NOT NULL                                         -- JSON
   );
   `,
+
+  /* 2: documents and their search indexes, password age */
+  `
+  CREATE TABLE documents (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,            -- shown as DOC-000001; never used twice
+    type          TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    usn           TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL DEFAULT '',                     -- for documents that belong to no single student
+    dept          TEXT NOT NULL DEFAULT '',                     -- '' = college-wide
+    prog          TEXT NOT NULL DEFAULT '',
+    batch         INTEGER,
+    sem           INTEGER,
+    ay            TEXT NOT NULL DEFAULT '',
+    extra         TEXT NOT NULL DEFAULT '{}',                   -- JSON: values of the metadata fields added in Masters
+    pages         INTEGER NOT NULL,
+    fmt           TEXT NOT NULL,
+    size_kb       INTEGER NOT NULL,
+    conf          INTEGER NOT NULL DEFAULT 0,
+    xcheck        TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL CHECK (status IN ('Pending', 'Approved', 'Rejected', 'Archived')),
+    uploaded_at   TEXT NOT NULL,
+    uploaded_by   INTEGER NOT NULL REFERENCES users(id),
+    approved_by   INTEGER REFERENCES users(id),
+    approved_at   TEXT,
+    reject_reason TEXT NOT NULL DEFAULT '',
+    file          TEXT NOT NULL,                                -- name of the encrypted scan, see files.js
+    sha256        TEXT NOT NULL,                                -- of the original, to notice the same file twice
+    file_name     TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX documents_sha ON documents(sha256);
+  CREATE INDEX documents_usn ON documents(usn, type, sem, status);
+  CREATE INDEX documents_title ON documents(title, type) WHERE title <> '';
+  CREATE INDEX documents_place ON documents(dept, batch, sem, status);
+  CREATE INDEX documents_batch ON documents(batch, status);
+  CREATE INDEX documents_ay ON documents(ay, status);
+  CREATE INDEX documents_type ON documents(type, status);
+  CREATE INDEX documents_name ON documents(name);
+  CREATE INDEX documents_approved ON documents(approved_at);
+  CREATE INDEX documents_by ON documents(uploaded_by);
+  CREATE INDEX documents_when ON documents(status, uploaded_at);
+  CREATE INDEX documents_figures ON documents(status, dept, prog, batch, type, uploaded_at, pages, size_kb, conf);
+  CREATE INDEX audit_target ON audit(target);
+  CREATE INDEX audit_action ON audit(action, at);
+
+  -- Full-text indexes: any part of a name, USN or title, and whole words of the scanned text.
+  CREATE VIRTUAL TABLE documents_who USING fts5(name, usn, title, tokenize = 'trigram');
+  CREATE VIRTUAL TABLE documents_text USING fts5(text);
+  CREATE TRIGGER documents_added AFTER INSERT ON documents BEGIN
+    INSERT INTO documents_who (rowid, name, usn, title) VALUES (new.id, new.name, new.usn, new.title);
+  END;
+  CREATE TRIGGER documents_edited AFTER UPDATE OF name, usn, title ON documents BEGIN
+    UPDATE documents_who SET name = new.name, usn = new.usn, title = new.title WHERE rowid = new.id;
+  END;
+  CREATE TRIGGER documents_removed AFTER DELETE ON documents BEGIN
+    DELETE FROM documents_who WHERE rowid = old.id;
+    DELETE FROM documents_text WHERE rowid = old.id;
+  END;
+
+  ALTER TABLE users ADD COLUMN password_changed_at TEXT;
+  UPDATE users SET password_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+  `,
+
+  /* 3: pieces of each document's text with their embeddings, for search by meaning and the assistant (passages.js) */
+  `
+  ALTER TABLE documents ADD COLUMN embedded INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX documents_to_embed ON documents(id) WHERE embedded = 0;
+  CREATE TABLE passages (
+    id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc   INTEGER NOT NULL,
+    page  INTEGER NOT NULL,
+    text  TEXT NOT NULL,
+    vec   BLOB NOT NULL,
+    model TEXT NOT NULL
+  );
+  CREATE INDEX passages_doc ON passages(doc);
+  CREATE TRIGGER passages_stale AFTER UPDATE OF type, name, usn, title, dept, sem, ay ON documents BEGIN
+    UPDATE documents SET embedded = 0 WHERE id = new.id;
+  END;
+  CREATE TRIGGER passages_removed AFTER DELETE ON documents BEGIN
+    DELETE FROM passages WHERE doc = old.id;
+  END;
+  `,
 ];
 
 /* ── What a new installation starts with. All of it can be changed in the portal afterwards. ── */

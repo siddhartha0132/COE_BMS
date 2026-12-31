@@ -2,20 +2,23 @@ import { useEffect } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import logo from '../assets/img/bmsce_logo.jpg';
 import Icon from './Icon';
-import { useDB } from '../store/store';
+import { useToast } from './Toasts';
 import { useSession } from '../store/session';
-import { NAV, ROLE, ROLES } from '../lib/lookups';
+import { NAV, ROLE } from '../lib/lookups';
 import { initials } from '../lib/format';
 
 /** Page frame taken from the college site: top strip, white header with the banner, blue menu bar, dark footer. */
 export default function Layout() {
-  const db = useDB();
-  const { role, user, can, home, signInAs, signOut } = useSession();
+  const { role, user, can, home, pending, refresh, signOut } = useSession();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const pending = db.docs.filter((d) => d.status === 'Pending').length;
+  const toast = useToast();
 
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  // Asking the server on every page keeps the session alive while someone works, and applies changed permissions.
+  useEffect(() => { refresh().catch(() => {}); }, [pathname, refresh]);
+
+  const leave = () => signOut().catch((err) => toast(`You are still signed in. ${err.message}`, 'bad'));
 
   const quickFind = (e) => {
     e.preventDefault();
@@ -30,14 +33,6 @@ export default function Layout() {
       <div className="topstrip">
         <div className="container topstrip-in">
           <span className="topstrip-office">Office of the Controller of Examinations</span>
-          <span className="topstrip-proto">
-            <span className="pill pill-proto">Prototype · sample data</span>
-            <label className="viewas">View as
-              <select value={role} onChange={(e) => signInAs(e.target.value)}>
-                {ROLES.map((r) => <option key={r} value={r}>{ROLE[r]}</option>)}
-              </select>
-            </label>
-          </span>
         </div>
       </div>
 
@@ -51,7 +46,7 @@ export default function Layout() {
           <div className="hdr-user">
             <span className="avatar" aria-hidden="true">{initials(user.name)}</span>
             <span className="hdr-user-txt" title={user.email}><strong>{user.name}</strong><span>{ROLE[role]}</span></span>
-            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { signOut(); navigate('/login'); }}>Sign out</button>
+            <button type="button" className="btn btn-sm btn-outline-danger" onClick={leave}>Sign out</button>
           </div>
         </div>
       </header>
@@ -79,7 +74,7 @@ export default function Layout() {
       <footer className="footer">
         <div className="container footer-in">
           <span>B.M.S. College of Engineering, Bengaluru · Examination Section</span>
-          <span>DEDMS UI prototype · sample data only</span>
+          <span>DEDMS</span>
         </div>
       </footer>
     </>

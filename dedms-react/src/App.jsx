@@ -1,12 +1,11 @@
-import { useEffect } from 'react';
-import { HashRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { SessionProvider, useSession } from './store/session';
 import { ToastProvider } from './components/Toasts';
 import Layout from './components/Layout';
-import { ROLES } from './lib/lookups';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Search from './pages/Search';
+import Assistant from './pages/Assistant';
 import DocumentView from './pages/DocumentView';
 import StudentFile from './pages/StudentFile';
 import Upload from './pages/Upload';
@@ -17,21 +16,9 @@ import Users from './pages/Users';
 import AuditLog from './pages/AuditLog';
 import Settings from './pages/Settings';
 
-// Sends signed-out visitors to the sign-in page.
-// Prototype shortcut: adding ?as=super|admin|viewer to any URL signs in as a sample account of that role.
+// Sends signed-out visitors, and people who must still replace a temporary password, to the sign-in page.
 function RequireAuth({ children }) {
-  const { signedIn, signInAs } = useSession();
-  const [params, setParams] = useSearchParams();
-  const as = params.get('as');
-  const switching = ROLES.includes(as);
-  useEffect(() => {
-    if (!switching) return;
-    signInAs(as);
-    const rest = new URLSearchParams(params);
-    rest.delete('as');                       // used once, then dropped, so "View as" keeps working
-    setParams(rest, { replace: true });
-  }, [switching, as, params, setParams, signInAs]);
-  if (switching) return null;
+  const { signedIn } = useSession();
   return signedIn ? children : <Navigate to="/login" replace />;
 }
 
@@ -57,6 +44,7 @@ export default function App() {
               <Route index element={<Home />} />
               <Route path="dashboard" element={<Guard perm="reports"><Dashboard /></Guard>} />
               <Route path="search" element={<Guard perm="search"><Search /></Guard>} />
+              <Route path="assistant" element={<Guard perm="search"><Assistant /></Guard>} />
               <Route path="doc/:id" element={<Guard perm="search"><DocumentView /></Guard>} />
               <Route path="student/:usn" element={<Guard perm="search"><StudentFile /></Guard>} />
               <Route path="upload" element={<Guard perm="upload"><Upload /></Guard>} />

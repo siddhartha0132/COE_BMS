@@ -3,7 +3,8 @@ import Icon from '../components/Icon';
 import { Empty, PageHead, StatusBadge } from '../components/ui';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
-import { deptOf, isOn, progOf, studentByUsn, typeByCode } from '../lib/lookups';
+import { useApi } from '../lib/useApi';
+import { deptOf, isOn, progOf, typeByCode } from '../lib/lookups';
 import { PER_SEMESTER, gradeCardsFiled, semestersDue, semestersTotal, sortIntoFile } from '../lib/students';
 import { dmy, num } from '../lib/format';
 
@@ -11,14 +12,18 @@ import { dmy, num } from '../lib/format';
 export default function StudentFile() {
   const db = useDB();
   const { usn } = useParams();
-  const { can, visibleDocs } = useSession();
-  const student = studentByUsn(usn);
+  const { can } = useSession();
+  const { data: found } = useApi('/documents?' + new URLSearchParams({ student: usn, size: 200 }));
+  const register = useApi('/students/' + encodeURIComponent(usn));
+  if (!found || !(register.data || register.error)) return null;
+  // Someone missing from the register can still have documents that were accepted by hand.
+  const student = register.data || found.documents[0];
 
   if (!student) {
     return (
       <div className="card">
         <Empty title="Student not found">
-          <p>No student with USN {usn} is in the register.</p>
+          <p>No student with USN {usn} is in the register, and no document carries it.</p>
           <Link className="btn btn-primary" to="/search?view=students">Back to students</Link>
         </Empty>
       </div>
@@ -26,7 +31,7 @@ export default function StudentFile() {
   }
 
   const staff = can('upload') || can('approve');
-  const docs = visibleDocs().filter((d) => d.usn === student.usn && d.status !== 'Rejected');
+  const docs = found.documents.filter((d) => d.status !== 'Rejected');
   const { bySem, single } = sortIntoFile(docs);
   const total = semestersTotal(student);
   const due = semestersDue(student);
@@ -52,7 +57,7 @@ export default function StudentFile() {
   return (
     <>
       <PageHead title={student.name}
-        sub={<><span className="mono">{student.usn}</span> · {student.email}</>}
+        sub={<><span className="mono">{student.usn}</span> · {register.data ? student.email || 'no email in the register' : 'not in the student register'}</>}
         crumb={<><Link to="/search">Search</Link> › <Link to="/search?view=students">Students</Link> › {student.usn}</>}
         actions={can('upload') && <Link className="btn btn-primary" to="/upload"><Icon name="upload" />Upload documents</Link>} />
 
