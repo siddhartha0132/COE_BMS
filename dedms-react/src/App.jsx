@@ -1,4 +1,4 @@
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Outlet, Route, RouterProvider, createHashRouter, createRoutesFromElements } from 'react-router-dom';
 import { SessionProvider, useSession } from './store/session';
 import { ToastProvider } from './components/Toasts';
 import Layout from './components/Layout';
@@ -33,32 +33,28 @@ function Home() {
   return <Navigate to={home} replace />;
 }
 
+const router = createHashRouter(createRoutesFromElements(
+  <Route element={<ToastProvider><SessionProvider><Outlet /></SessionProvider></ToastProvider>}>
+    <Route path="/login" element={<Login />} />
+    <Route element={<RequireAuth><Layout /></RequireAuth>}>
+      <Route index element={<Home />} />
+      <Route path="dashboard" element={<Guard perm="reports"><Dashboard /></Guard>} />
+      <Route path="search" element={<Guard perm="search"><Search /></Guard>} />
+      <Route path="assistant" element={<Guard perm="search"><Assistant /></Guard>} />
+      <Route path="doc/:id" element={<Guard perm="search"><DocumentView /></Guard>} />
+      <Route path="student/:usn" element={<Guard perm="search"><StudentFile /></Guard>} />
+      <Route path="upload" element={<Guard perm="upload"><Upload /></Guard>} />
+      <Route path="approvals" element={<Guard perm="approve"><Approvals /></Guard>} />
+      <Route path="reports" element={<Guard perm="reports"><Reports /></Guard>} />
+      <Route path="masters" element={<Guard perm="masters"><Masters /></Guard>} />
+      <Route path="users" element={<Guard perm="users"><Users /></Guard>} />
+      <Route path="audit" element={<Guard perm="audit"><AuditLog /></Guard>} />
+      <Route path="settings" element={<Guard perm="storage"><Settings /></Guard>} />
+      <Route path="*" element={<Home />} />
+    </Route>
+  </Route>,
+));
+
 export default function App() {
-  return (
-    <HashRouter>
-      <ToastProvider>
-        <SessionProvider>
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route element={<RequireAuth><Layout /></RequireAuth>}>
-              <Route index element={<Home />} />
-              <Route path="dashboard" element={<Guard perm="reports"><Dashboard /></Guard>} />
-              <Route path="search" element={<Guard perm="search"><Search /></Guard>} />
-              <Route path="assistant" element={<Guard perm="search"><Assistant /></Guard>} />
-              <Route path="doc/:id" element={<Guard perm="search"><DocumentView /></Guard>} />
-              <Route path="student/:usn" element={<Guard perm="search"><StudentFile /></Guard>} />
-              <Route path="upload" element={<Guard perm="upload"><Upload /></Guard>} />
-              <Route path="approvals" element={<Guard perm="approve"><Approvals /></Guard>} />
-              <Route path="reports" element={<Guard perm="reports"><Reports /></Guard>} />
-              <Route path="masters" element={<Guard perm="masters"><Masters /></Guard>} />
-              <Route path="users" element={<Guard perm="users"><Users /></Guard>} />
-              <Route path="audit" element={<Guard perm="audit"><AuditLog /></Guard>} />
-              <Route path="settings" element={<Guard perm="storage"><Settings /></Guard>} />
-              <Route path="*" element={<Home />} />
-            </Route>
-          </Routes>
-        </SessionProvider>
-      </ToastProvider>
-    </HashRouter>
-  );
+  return <RouterProvider router={router} />;
 }

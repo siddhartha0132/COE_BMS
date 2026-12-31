@@ -2,14 +2,15 @@
 
    This only reads. Whether the document really belongs to that student is decided afterwards by the
    portal's cross-check against the student register, which is plain rules. */
-import { toImages } from './images.js';
+import { number } from './env.js';
+import { MAX_PAGES, toImages } from './images.js';
 import { ask } from './ollama.js';
 import { answerFromText, recognise } from './ocr.js';
 import { SYSTEM, buildPrompt, buildSchema } from './prompt.js';
 
 export const MODEL = process.env.READER_MODEL || '';
-const NUM_CTX = Number(process.env.READER_NUM_CTX || 8192);
-const TIMEOUT_MS = Number(process.env.READER_TIMEOUT_SECONDS || 180) * 1000;
+const NUM_CTX = number('READER_NUM_CTX', 8192, 512);
+const TIMEOUT_MS = number('READER_TIMEOUT_SECONDS', 180, 1, 86400) * 1000;
 
 const USN = /^(\d)([A-Z]{2})(\d{2})([SP]?)([A-Z]{2})(\d{2,3})$/;
 const TO_DIGIT = { O: '0', I: '1', L: '1', Z: '2', S: '5', B: '8' };
@@ -82,21 +83,38 @@ export function normalise(answer, context) {
   return { fields, sources, confidence };
 }
 
+const ALIKE = { o: '0', i: '1', l: '1', z: '2', s: '5', b: '8' };
+const WORD = /[\p{L}\p{N}]+/gu;
+/**
+ * Puts right the letters OCR confuses (IBM20CS001 for 1BM20CS001), using the text a PDF carries as a word list.
+ * That text is never taken over itself: it can be hidden from everyone who looks at the page.
+ */
+export function spelled(read, own) {
+  const shape = (word) => word.toLowerCase().replace(/[oilzsb]/g, (c) => ALIKE[c]);
+  const exact = new Set(own.match(WORD));
+  const known = new Map([...exact].map((word) => [shape(word), word]));
+  return read.replace(WORD, (word) => (exact.has(word) ? word : known.get(shape(word)) || word));
+}
+
+let leftOver;                      // what a failed file still has running; the next one waits for it, so failures in a row do not pile up
+
 /**
  * Reads one file. `context` = { types: [{ code, name, link, notes }], departments: [{ code, name }] }.
- * The text comes from the PDF itself if it has any, otherwise from OCR. The fields are picked out of that
- * text by rules, unless READER_MODEL names a vision model, which then reads them from the page images.
+ * The text is what OCR sees on the pages. The fields are picked out of it by rules, unless READER_MODEL names a vision model, which then reads them from the page images.
  */
 export async function readDocument(buffer, context) {
   const started = Date.now();
-  const { pages, images, text: own } = await toImages(buffer);
-  const { text, confidence } = own.trim().length > 40 ? { text: own, confidence: 99 } : await recognise(images);
-  let answer;
-  if (MODEL) {
-    const schema = buildSchema(context);
-    answer = await ask({ model: MODEL, system: SYSTEM, prompt: buildPrompt(context, schema), images, schema, numCtx: NUM_CTX, timeoutMs: TIMEOUT_MS });
-  } else {
-    answer = answerFromText(text, confidence, context, tidyUsn);
-  }
+  await leftOver;
+  const { pages, images, own } = await toImages(buffer);
+  const schema = buildSchema(context);
+  const fields = MODEL && ask({ model: MODEL, system: SYSTEM, prompt: buildPrompt(context, schema), images: images.slice(0, MAX_PAGES), schema, numCtx: NUM_CTX, timeoutMs: TIMEOUT_MS });
+  const ocr = recognise(images);
+  const [{ text: read, confidence }, fromModel] = await Promise.all([ocr, fields]).catch((err) => {
+    images.length = 0;                       // the OCR stops after the page it is on
+    leftOver = Promise.allSettled([leftOver, ocr, fields]).then(() => {});
+    throw err;
+  });
+  const text = spelled(read, own);
+  const answer = MODEL ? fromModel : answerFromText(text, confidence, context, tidyUsn);
   return { ...normalise(answer, context), text, pages, model: MODEL || 'built-in OCR', ms: Date.now() - started };
 }

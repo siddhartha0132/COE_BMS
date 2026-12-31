@@ -3,6 +3,7 @@ import Icon from '../components/Icon';
 import { Empty, PageHead, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
+import { useSession } from '../store/session';
 import { useApi } from '../lib/useApi';
 import { ROLE } from '../lib/lookups';
 import { downloadCsv } from '../lib/csv';
@@ -44,7 +45,7 @@ function buildReport(db, tab, { groups, students, users }) {
     return {
       file: 'user-activity',
       cols: [{ h: 'User' }, { h: 'Role' }, { h: 'Uploads', n: 1, bar: 1 }, { h: 'Approvals', n: 1 }, { h: 'Views', n: 1 }, { h: 'Downloads and prints', n: 1 }, { h: 'Last sign-in' }],
-      rows: users.map((u) => [u.name, ROLE[u.role], u.uploads, u.approvals, u.views, u.taken, u.lastLogin ? dtm(u.lastLogin) : 'Never']),
+      rows: users.map((u) => [u.name, ROLE[u.role], u.uploads, u.approvals, u.views, u.taken, u.lastLogin ? dtm(u.lastLogin) : u.lastLogin === null ? 'Never' : '–']),
     };
   }
   if (tab === 'storage') {
@@ -73,6 +74,7 @@ function buildReport(db, tab, { groups, students, users }) {
 
 export default function Reports() {
   const db = useDB();
+  const { can } = useSession();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'dept';
@@ -88,7 +90,10 @@ export default function Reports() {
   const { data, error } = useApi('/reports' + (range === 'all' ? '' : '?days=' + range));
   if (!data) return error ? <div className="card"><Empty title={error} /></div> : null;
   const report = buildReport(db, tab, data);
-  const { cols, rows } = report;
+  const seesPending = can('upload') || can('approve');
+  const shown = (_, i) => seesPending || report.cols[i].h !== 'Pending approval';
+  const cols = report.cols.filter(shown);
+  const rows = report.rows.map((r) => r.filter(shown));
   const barCol = cols.findIndex((c) => c.bar);
   const max = Math.max(1, ...rows.map((r) => r[barCol]));
   const show = (c, v) => (c.f ? c.f(v) : c.n ? num(v) : v);
@@ -100,7 +105,7 @@ export default function Reports() {
 
   return (
     <>
-      <PageHead title="Reports" sub="Counts cover approved and pending documents."
+      <PageHead title="Reports" sub={`Counts cover approved ${seesPending ? 'and pending ' : ''}documents.`}
         actions={(
           <>
             <button type="button" className="btn btn-light" onClick={() => window.print()}><Icon name="print" />Print</button>

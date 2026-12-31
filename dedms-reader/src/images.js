@@ -1,11 +1,16 @@
 /* Turns an uploaded file into page images that OCR, a vision model or a browser can read.
    None of them take every format, so PDFs are rendered and everything is converted to JPEG. */
 import sharp from 'sharp';
+import { number } from './env.js';
 
-const MAX_EDGE = Number(process.env.READER_MAX_EDGE || 2200);     // longest side in pixels of the page that is read
-const MAX_PAGES = Number(process.env.READER_MAX_PAGES || 2);      // name and USN are on the first page or two
+const MAX_EDGE = number('READER_MAX_EDGE', 2200, 200, 10000);     // longest side in pixels of the page that is read
+export const MAX_PAGES = number('READER_MAX_PAGES', 2, 1);      // that a model is shown: name and USN are on the first page or two
+const TEXT_PAGES = Math.max(MAX_PAGES, number('READER_MAX_TEXT_PAGES', 20, 1));      // that OCR reads, to be searched
 
 const fit = (img, edge) => img.resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+
+/** Fails if a package used here is missing. The backend asks this when it starts. */
+export const ready = () => Promise.all([import('pdfjs-dist/legacy/build/pdf.mjs'), import('@napi-rs/canvas')]);
 
 /** Runs `work` on an opened PDF and always frees its memory afterwards. */
 async function withPdf(buffer, work) {
@@ -33,16 +38,16 @@ async function pdfPage(pdf, n, edge) {
   return image;
 }
 
-/** The text a PDF already carries, line by line, with a form feed between pages. Empty for a PDF that only holds scanned pictures. */
+/** The text a PDF already carries. Empty for a PDF that only holds scanned pictures. Nobody can see it, so it need not be what the pages show. */
 async function pdfText(pdf) {
   const out = [];
-  for (let n = 1; n <= pdf.numPages; n += 1) {
+  for (let n = 1; n <= Math.min(pdf.numPages, TEXT_PAGES); n += 1) {
     const page = await pdf.getPage(n);
     const { items } = await page.getTextContent();
     out.push(items.map((i) => (i.str || '') + (i.hasEOL ? '\n' : '')).join(''));
     page.cleanup();
   }
-  return out.some((t) => t.trim()) ? out.join('\n\f') : '';      // not trimmed: an empty first page still counts as page 1
+  return out.join('\n').trim();
 }
 
 /** `rotate()` applies the orientation stored by the scanner. */
@@ -79,16 +84,19 @@ export function kindOf(buffer) {
   return '';
 }
 
-/** Returns { pages, images: [Buffer], text }: the first pages as images, and the text if the PDF carries any. */
+/** Returns { pages, images: [Buffer], own }: the first pages as images, and the text a PDF carries, if any. */
 export const toImages = (buffer) => open(buffer, async (kind) => {
   const first = async (pages, draw) => {
     const images = [];
-    for (let n = 1; n <= Math.min(pages, MAX_PAGES); n += 1) images.push(await draw(n));
+    for (let n = 1; n <= Math.min(pages, TEXT_PAGES); n += 1) images.push(await draw(n));
     return images;
   };
   if (kind === 'pdf') {
-    return withPdf(buffer, async (pdf) => ({ pages: pdf.numPages, images: await first(pdf.numPages, (n) => pdfPage(pdf, n, MAX_EDGE)), text: await pdfText(pdf) }));
+    return withPdf(buffer, async (pdf) => {
+      const own = await pdfText(pdf);
+      return { pages: pdf.numPages, images: await first(pdf.numPages, (n) => pdfPage(pdf, n, MAX_EDGE)), own };
+    });
   }
   const pages = await imagePages(buffer);
-  return { pages, images: await first(pages, (n) => imagePage(buffer, n, MAX_EDGE)), text: '' };
+  return { pages, images: await first(pages, (n) => imagePage(buffer, n, MAX_EDGE)), own: '' };
 });

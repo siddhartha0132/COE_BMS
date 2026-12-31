@@ -2,6 +2,7 @@
    scripts cannot read) and checks every request. `can()` here only decides what to show. */
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { mutate, useDB } from './store';
+import { load, loadOrLeave } from './enter';
 import { api } from '../lib/api';
 import { NAV } from '../lib/lookups';
 
@@ -12,19 +13,16 @@ export function SessionProvider({ children }) {
   const [user, setUser] = useState(undefined);        // undefined until the server has answered; null = signed out
   const [pending, setPending] = useState(0);          // documents waiting for approval, shown in the menu
 
-  /** Enter as the account the server returned, after loading the masters and settings the pages read. */
-  const signIn = useCallback(async (account) => {
-    if (!account.mustChangePassword) {
-      const may = account.permissions;
-      const [masters, settings, waiting] = await Promise.all([
-        api('/masters'), may.storage ? api('/settings') : null, may.approve && may.search ? api('/documents?status=Pending&size=1') : { total: 0 },
-      ]);
-      mutate((d) => Object.assign(d, masters, { settings }));
-      setPending(waiting.total);
-    }
+  /** Show the portal to `account`, with what was loaded for it. */
+  const show = useCallback((account, loaded) => {
+    if (loaded) { mutate((d) => Object.assign(d, loaded.data)); setPending(loaded.pending); }
     setUser(account);
   }, []);
-  const refresh = useCallback(async () => signIn((await api('/me')).user), [signIn]);
+  /** Enter as the account the server returned. If its data cannot be loaded, nobody is signed in. */
+  const signIn = useCallback(async (account) => {
+    try { show(account, await loadOrLeave(account)); } catch (err) { setUser(null); throw err; }
+  }, [show]);
+  const refresh = useCallback(async () => { const { user: account } = await api('/me'); show(account, await load(account)); }, [show]);
   const signOut = useCallback(async () => { await api('/auth/logout', { method: 'POST' }); setUser(null); }, []);
 
   useEffect(() => {

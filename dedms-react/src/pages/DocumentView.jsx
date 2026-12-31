@@ -58,7 +58,7 @@ function Viewer({ id }) {
   /* ── actions ── */
   /** Sends one change and shows the document as it now stands. Answers false if the server refused. */
   const act = async (path, method, body, message, tone) => {
-    try { await api(`/documents/${id}${path}`, { method, body }); } catch (err) { toast(err.message, 'bad'); return false; }
+    try { await api(`/documents/${id}${path}`, { method, body }); } catch (err) { toast(err.message, 'bad'); if (err.stale) reload(); return false; }
     toast(message, tone);
     if (method !== 'DELETE') reload();
     refresh().catch(() => {});
@@ -83,13 +83,13 @@ function Viewer({ id }) {
   });
   const openEdit = () => setModal({
     title: 'Edit metadata · ' + id, submit: 'Save changes',
-    fields: metaFields.map((m) => {
+    fields: [...metaFields.map((m) => {
       const f = { key: m.key, label: m.label, value: getv(doc, m), required: m.required };
       if (m.type === 'list') { f.type = 'select'; f.options = [['', 'Select…'], ...listOpts(m.source)]; }
       else if (m.type !== 'text') f.type = m.type;
       return f;
-    }),
-    onSubmit: (v) => act('', 'PATCH', v, `Metadata saved for ${id}.`, 'ok'),
+    }), ...(can('override') ? [{ key: 'override', label: 'Reason, if the cross-check fails', type: 'textarea', hint: 'Needed only to save details that do not match the register. It is kept in the audit log.' }] : [])],
+    onSubmit: (v) => act('', 'PATCH', { ...v, version: doc.version }, `Metadata saved for ${id}.`, 'ok'),
   });
   const openArchive = () => setModal({
     title: 'Archive this document?', submit: 'Archive',

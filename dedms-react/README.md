@@ -30,13 +30,14 @@ page, which shows each new person's temporary password once.
 The Upload page takes up to **2,000 files or 2 GB** in one batch (files or a whole folder). For each file:
 
 1. **Read**: the document type, student name, USN and semester are read from the scan by `../dedms-reader`.
-   If it is not running, the details are typed by hand.
+   If it is not running, the details are typed by hand, and the file counts as failing the cross-check.
 2. **Match**: the USN is looked up in the student register, which gives the student's name and email.
 3. **Cross-check**: plain rules compare the reading with the register and the repository: the USN exists, the name
    on the document matches the register, department and batch agree, a grade or marks card names its semester, no copy is already filed, and the reading
    confidence is high enough (`src/check.js` in the backend, which repeats the check when the file is submitted).
 4. Files that pass every check are **Verified** and can be submitted at once. The rest are listed under
-   **To check**, where a person corrects the details or accepts the file by hand.
+   **To check**, where a person corrects the details. Accepting a file by hand although a check fails needs the
+   permission *Accept documents that fail the cross-check* and a reason, which is kept in the audit log.
 
 Only student name, USN and department (branch) are mandatory. Approved documents are filed under the student:
 **Search › Students** shows one row per student, and the student file shows a slot for every semester, so a
@@ -55,6 +56,7 @@ Keep the page open until the batch has been read and submitted. There is no warn
 | `src/lib/useApi.js` | The hook pages use to load data |
 | `src/store/store.js` | The masters and settings in memory, and the `useDB()` hook |
 | `src/store/session.jsx` | The signed-in account, from the server, and what it may do (`can('upload')` and so on) |
+| `src/store/enter.js` | What is loaded at sign-in and on every page change |
 | `src/lib/` | Formatting, lookups over the master data, the student file (`students.js`), printing, CSV export |
 | `src/styles/app.css` | All styling; the colours are variables at the top |
 

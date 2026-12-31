@@ -53,7 +53,7 @@ export default function Settings() {
   const saveStorage = save('storage', 'Storage settings saved.');
   const saveBackup = save('backup', 'Backup settings saved.');
   // An unticked box is absent from the form; the lock duration has no field here and must be kept.
-  const saveSecurity = save('security', 'Security settings saved.', (v) => ({ mixed: v.mixed === 'on', lockMinutes: security.lockMinutes }));
+  const saveSecurity = save('security', 'Security settings saved.', (v) => ({ mixed: v.mixed === 'on', selfApproval: v.selfApproval === 'on', lockMinutes: security.lockMinutes }));
 
   return (
     <>
@@ -115,6 +115,7 @@ export default function Settings() {
               </div>
               <div className="fld" style={{ justifyContent: 'flex-end' }}>
                 <label className="check"><input type="checkbox" name="mixed" defaultChecked={security.mixed} /> Require upper case, lower case, a digit and a symbol</label>
+                <label className="check"><input type="checkbox" name="selfApproval" defaultChecked={security.selfApproval} /> People may approve or reject their own uploads</label>
               </div>
             </div>
           </div>

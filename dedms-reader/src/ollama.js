@@ -39,6 +39,7 @@ export async function ask({ model, system, prompt, images, schema, numCtx, timeo
   const data = await call('/api/chat', {
     model,
     stream: false,
+    think: false,                            // some models think before they answer, for up to a minute a page
     format: schema,
     keep_alive: '30m',                       // keep the model in memory between files of a batch
     options: { temperature: 0, ...(numCtx ? { num_ctx: numCtx } : {}) },

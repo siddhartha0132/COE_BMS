@@ -1,14 +1,36 @@
 /* Sign-in, users, masters, register, settings and audit log, over HTTP the way the portal uses them. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { PASSWORD, start } from './helper.js';
 
 test('nothing is available without signing in, except the health check', async (t) => {
   const s = await start(t);
   const b = s.browser();
-  assert.equal((await b.get('/health')).status, 200);
+  assert.deepEqual((await b.get('/health')).body, { ok: true });                    // not how many students there are
   for (const path of ['/me', '/masters', '/students', '/users', '/audit', '/settings', '/permissions']) {
     assert.equal((await b.get(path)).status, 401, path);
+  }
+});
+
+test('the portal and the API tell the browser what it may do with them; HTTPS is insisted on only where it is used', async (t) => {
+  const portalDir = mkdtempSync(path.join(tmpdir(), 'dedms-portal-'));
+  t.after(() => rmSync(portalDir, { recursive: true, force: true }));
+  writeFileSync(path.join(portalDir, 'index.html'), '<!DOCTYPE html><title>DEDMS</title>');
+  for (const cookieSecure of [false, true]) {
+    const s = await start(t, { portalDir, cookieSecure });
+    for (const [url, status] of [['/', 200], ['/nothing', 404], ['/api/health', 200], ['/api/masters', 401]]) {
+      const res = await fetch(s.base.replace('/api', url));
+      const h = (name) => res.headers.get(name);
+      assert.equal(res.status, status, url);
+      if (url === '/nothing') assert.equal(h('content-security-policy'), "default-src 'none'");      // Express's own page, stricter still
+      else assert.match(h('content-security-policy'), /default-src 'self'.*frame-ancestors 'none'/, url);
+      assert.doesNotMatch(h('content-security-policy'), /script-src|unsafe-eval|https?:/, url);
+      assert.deepEqual([h('x-frame-options'), h('x-content-type-options'), h('referrer-policy')], ['DENY', 'nosniff', 'no-referrer'], url);
+      assert.equal(h('strict-transport-security'), cookieSecure ? 'max-age=31536000' : null, url);
+    }
   }
 });
 
@@ -268,6 +290,11 @@ test('permissions and settings can be changed, within limits', async (t) => {
   assert.equal((await b.put('/settings/security', { ...security, minLen: 4 })).status, 400);       // too weak to allow
   assert.equal((await b.put('/settings/backup', { time: '25:00', keepDaily: 30, keepMonthly: 12 })).status, 400);
   assert.equal((await b.get('/settings')).body.security.sessionMin, 30);
+  assert.equal((await b.put('/settings/security', { ...security, lockout: 8 })).status, 200);
+  await b.put('/settings/security', { ...security, lockout: 8 });
+  const [same, last, first] = (await b.get('/audit?action=Settings%20change')).body.entries.map((e) => e.detail);
+  assert.deepEqual([same, last], ['security settings: nothing changed', 'security settings: lockout "5" → "8"']);
+  assert.match(first, /minLen "10" → "12".*mfa "super" → "off".*sessionMin "20" → "30"/);
 });
 
 test('the audit log records changes and cannot be altered', async (t) => {

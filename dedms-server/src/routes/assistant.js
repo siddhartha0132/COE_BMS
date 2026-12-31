@@ -8,7 +8,7 @@ import { Router } from 'express';
 import { requirePerm } from '../auth.js';
 import { Invalid, audit, text } from '../util.js';
 import { batchIn, fromRegister, period, semIn, statusIn } from '../register.js';
-import { idOf, searchSql, select, visible } from './documents.js';
+import { idOf, limitedTo, searchSql, select, visible, wordsIn } from './documents.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 // Measured with qwen3-embedding:0.6b: right documents score 0.36 to 0.63, unrelated ones up to 0.48, so this only drops
@@ -89,7 +89,8 @@ export function assistantRoutes({ db, llm, index }) {
 
   router.get('/documents/similar', requirePerm('search'), needModels, async (req, res) => {
     const { kw, ...rest } = req.query;
-    const found = await passages(req, rest, text(kw, 'Keyword', { max: 200 }), 20);
+    const words = text(kw, 'Keyword', { max: 200 });
+    const found = wordsIn(words).length ? await passages(req, rest, words, 20) : [];
     const best = new Map();
     found.filter((p) => closeEnough(p, found)).forEach((p) => { if (!best.has(p.doc)) best.set(p.doc, p); });
     const documents = [...best.values()].slice(0, 5).map((p) => ({ ...select(db, 'WHERE d.id = ?', p.doc)[0], page: p.page, snippet: p.text.slice(0, 220) }));
@@ -149,7 +150,7 @@ export function assistantRoutes({ db, llm, index }) {
     if (filters.batch) filters.batch = batchIn(asked);
     // Recognised here too, because the model sometimes overlooks one.
     const usn = asked.match(/\b\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{3}\b/i);
-    const student = db.get("SELECT name FROM students WHERE length(name) > 3 AND instr(lower(?), lower(name)) ORDER BY length(name) DESC LIMIT 1", asked);
+    const student = db.get("SELECT name FROM students WHERE length(name) > 3 AND instr(lower(?), lower(name)) AND ? IN ('', dept) ORDER BY length(name) DESC LIMIT 1", asked, limitedTo(req.user));
     if (usn) { filters.usn = usn[0].toUpperCase(); delete filters.name; }
     else if (student) filters.name = student.name;
     const named = (words) => (r) => { const spoken = words.split(/[^\p{L}\p{N}&]+/u); return words.toLowerCase().includes(r.name.toLowerCase()) || spoken.includes(r.short) || (r.short && r.short.length > 2 && spoken.some((w) => w.toLowerCase() === r.short.toLowerCase())); };       // with capitals: "ME" is a department, "me" is not

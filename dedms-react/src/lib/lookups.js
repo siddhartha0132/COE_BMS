@@ -25,6 +25,7 @@ export const PERMS = [
   ['upload', 'Upload documents and run OCR'],
   ['editmeta', 'Edit document metadata'],
   ['approve', 'Approve or reject uploads'],
+  ['override', 'Accept documents that fail the cross-check'],
   ['reports', 'Dashboard and reports'],
   ['masters', 'Manage departments, programs, document types and metadata fields'],
   ['users', 'Manage users and permissions'],

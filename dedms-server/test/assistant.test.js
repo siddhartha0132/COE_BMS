@@ -40,7 +40,7 @@ test('the assistant uses only documents the person may see', async (t) => {
     assert.equal((await who.get('/documents/similar?kw=makeup+examinations+schedule')).body.documents.length, 0);
     assert.equal((await ask(who, 'What is the grade?', id)).status, 404);
   }
-  await s.staff.post('/documents/approve', { ids: [id] });
+  await s.boss.post('/documents/approve', { ids: [id] });
   assert.equal((await ask(ec, 'makeup examinations schedule')).body.sources.length, 0);        // another department
   assert.equal((await ec.get('/documents/similar?kw=makeup+examinations+schedule')).body.documents.length, 0);
   assert.equal((await ask(ec, 'What is the grade?', id)).status, 404);
@@ -48,10 +48,18 @@ test('the assistant uses only documents the person may see', async (t) => {
 
   assert.equal((await ask(s.viewer, 'makeup examinations schedule')).body.sources[0].id, id);
   assert.equal((await s.viewer.get('/documents/similar?kw=makeup+examinations+schedule')).body.documents[0].id, id);
+  const { embedQuestion } = llm;
+  llm.embedQuestion = () => embedQuestion('makeup examinations schedule');                    // a model finds a meaning in anything
+  assert.equal((await s.viewer.get('/documents/similar?kw=%25+%22')).body.documents.length, 0);
   assert.equal((await ask(s.viewer, 'What is the grade?', id)).body.answer, 'The answer');
   assert.ok(llm.seen.at(-1).includes('SECRETMARK'));
   assert.equal((await s.boss.get('/audit')).body.entries.find((e) => e.action === 'Ask').target, id);
   assert.equal((await s.browser().get('/assistant')).status, 401);
+
+  llm.found = {};                                      // a student of another department is answered like one who does not exist
+  const about = async (who, name) => { const { answer, filters } = (await ask(who, `Tell me what ${name} scored in that examination`)).body; return { answer, filters }; };
+  assert.deepEqual(await about(ec, 'Asha Rao'), await about(ec, 'Nobody Here'));
+  assert.equal((await about(s.viewer, 'Asha Rao')).filters.name, 'Asha Rao');
 });
 
 test('counts come from the database, and made-up filters are dropped', async (t) => {

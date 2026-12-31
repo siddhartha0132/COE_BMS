@@ -33,8 +33,14 @@ export function sameName(a, b) {
   return editDistance(x, y) <= 2;
 }
 
-/** Result: { student, checks: [{ id, ok, text }], ok }. `student` is the register entry with that USN, or null. */
-export function crossCheck(db, meta, confidence) {
+/** The register entry with this USN, or null. `only` is the department the account is limited to, '' for none: a student
+    of another department gets the same answer as one who does not exist. */
+export const registered = (db, usn, only) => db.get("SELECT usn, name, email, dept, prog, batch FROM students WHERE usn = ? AND ? IN ('', dept)", usn, only) || null;
+
+/** Result: { student, checks: [{ id, ok, text }], ok }. `student` is the register entry with that USN, or null.
+    Looks only at what an account limited to the department `only` may know about ('' = no limit). `confidence` is null
+    when no scan is being read, and `self` is the document being edited, which is not a copy of itself. */
+export function crossCheck(db, meta, confidence, only, self = 0) {
   const checks = [];
   let student = null;
   const type = db.get('SELECT * FROM doc_types WHERE code = ?', String(meta.type || ''));
@@ -44,8 +50,8 @@ export function crossCheck(db, meta, confidence) {
   const title = String(meta.title || '').trim();
 
   if (forStudent && usn) {
-    student = db.get('SELECT usn, name, email, dept, prog, batch FROM students WHERE usn = ?', usn) || null;
-    checks.push({ id: 'usn', ok: Boolean(student), text: `USN ${usn} is ${student ? '' : 'not '}in the student register` });
+    student = registered(db, usn, only);
+    checks.push({ id: 'usn', ok: Boolean(student), text: `USN ${usn} is ${student ? '' : 'not '}in the student register${only ? ' for your department' : ''}` });
     if (student) {
       const nameOk = sameName(meta.name, student.name);
       checks.push({ id: 'name', ok: nameOk, text: nameOk ? 'Name on the document matches the register' : `Name on the document is “${meta.name || 'blank'}”; the register has “${student.name}”` });
@@ -55,13 +61,13 @@ export function crossCheck(db, meta, confidence) {
   }
   if (PER_SEMESTER.includes(type.code) && !Number(meta.sem)) checks.push({ id: 'sem', ok: false, text: 'The semester could not be read' });
   if (forStudent ? usn : title) {
-    const copy = db.get(`SELECT id FROM documents WHERE ${forStudent ? 'usn' : 'title'} = ? AND type = ? AND sem IS ? AND status <> 'Rejected'`,
-      forStudent ? usn : title, type.code, Number(meta.sem) || null);
+    const copy = db.get(`SELECT id FROM documents WHERE ${forStudent ? 'usn' : 'title'} = ? AND type = ? AND sem IS ? AND status <> 'Rejected' AND (dept = '' OR ? IN ('', dept)) AND id <> ?`,
+      forStudent ? usn : title, type.code, Number(meta.sem) || null, only, self);
     checks.push({ id: 'copy', ok: !copy, text: copy ? `This ${type.name.toLowerCase()} is already in the repository` : 'No copy of it in the repository yet' });
   }
-  if (Number(confidence) > 0) {
+  if (confidence !== null) {
     const sure = confidence >= MIN_CONFIDENCE;
-    checks.push({ id: 'conf', ok: sure, text: `Read at ${sure ? '' : 'only '}${confidence}% confidence` });
+    checks.push({ id: 'conf', ok: sure, text: confidence > 0 ? `Read at ${sure ? '' : 'only '}${confidence}% confidence` : 'The scan could not be read' });
   }
   return { student, checks, ok: checks.length > 0 && checks.every((c) => c.ok) };
 }

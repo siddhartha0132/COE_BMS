@@ -1,7 +1,6 @@
 /* Builds the web application. Kept apart from server.js so tests can run it on a throwaway database. */
 import express from 'express';
 import { loadUser, requireOwnRequest } from './auth.js';
-import { logMailer } from './util.js';
 import { authRoutes } from './routes/auth.js';
 import { mastersRoutes } from './routes/masters.js';
 import { studentRoutes } from './routes/students.js';
@@ -10,21 +9,27 @@ import { documentRoutes } from './routes/documents.js';
 import { assistantRoutes } from './routes/assistant.js';
 import { changes, reportRoutes } from './routes/reports.js';
 
-export function createApp({ db, config, files, backup, llm, index, mailer = logMailer }) {
+// The portal loads only its own files. Printing (printPages.js) needs the inline style, the arrows in lists are data: pictures.
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/** Without a `mailer`, accounts that need an emailed code cannot sign in. */
+export function createApp({ db, config, files, backup, llm, index, mailer }) {
   const app = express();
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
 
-  const api = express.Router();
-  api.use((req, res, next) => {
-    res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  app.use((req, res, next) => {
+    res.set({ 'Content-Security-Policy': CSP, 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+    if (config.cookieSecure) res.set('Strict-Transport-Security', 'max-age=31536000');      // cookieSecure: served over HTTPS
     next();
   });
+  const api = express.Router();
+  api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   api.use(express.json({ limit: '200kb' }));
   api.use(requireOwnRequest);
   api.use(loadUser(db));
 
-  api.get('/health', (req, res) => res.json({ ok: true, students: db.get('SELECT COUNT(*) AS n FROM students').n }));
+  api.get('/health', (req, res) => res.json({ ok: true }));
   const deps = { db, config, mailer, files, backup, llm, index, changed: changes(db) };
   api.use(authRoutes(deps));
   api.use(mastersRoutes(deps));

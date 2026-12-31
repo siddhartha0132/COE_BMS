@@ -199,11 +199,22 @@ export const MIGRATIONS = [
     DELETE FROM passages WHERE doc = old.id;
   END;
   `,
+
+  /* 4: wrong passwords and codes one by one, with where they came from. Replaces users.failed_logins and users.locked_until, which are no longer used. */
+  `
+  CREATE TABLE login_failures (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ip      TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    is_code INTEGER NOT NULL
+  );
+  CREATE INDEX login_failures_user ON login_failures(user_id, at);
+  `,
 ];
 
 /* ── What a new installation starts with. All of it can be changed in the portal afterwards. ── */
 
-export const PERMS = ['search', 'download', 'print', 'upload', 'editmeta', 'approve', 'reports', 'masters', 'users', 'audit', 'delete', 'storage'];
+export const PERMS = ['search', 'download', 'print', 'upload', 'editmeta', 'approve', 'override', 'reports', 'masters', 'users', 'audit', 'delete', 'storage'];
 export const ROLES = ['super', 'admin', 'viewer'];
 const ALLOWED = {
   super: PERMS,                                                 // always everything; enforced in code as well
@@ -212,7 +223,7 @@ const ALLOWED = {
 };
 
 export const DEFAULT_SETTINGS = {
-  security: { minLen: 10, mixed: true, expiryDays: 90, lockout: 5, lockMinutes: 15, mfa: 'super', sessionMin: 20 },
+  security: { minLen: 10, mixed: true, expiryDays: 90, lockout: 5, lockMinutes: 15, mfa: 'super', sessionMin: 20, selfApproval: false },
   storage: { mode: 'onprem', capacityGB: 500 },
   backup: { time: '23:00', keepDaily: 30, keepMonthly: 12 },
 };

@@ -31,3 +31,22 @@ test('an unreachable server, or an answer that is not JSON, gives a readable mes
   answer(200, '<html>');
   await assert.rejects(api('/me'), /not responding/);
 });
+
+test('a request that was called off says so, also while its answer is still arriving', async () => {
+  const control = new AbortController();
+  const waits = (signal) => new Promise((_, no) => { signal.addEventListener('abort', () => no(signal.reason)); });
+  globalThis.fetch = (url, init) => waits(init.signal);
+  const early = api('/read', { signal: control.signal });
+  globalThis.fetch = async (url, init) => ({ ok: true, status: 200, json: () => waits(init.signal) });
+  const late = api('/read', { signal: control.signal });
+  setTimeout(() => control.abort());
+  await assert.rejects(early, { name: 'AbortError' });
+  await assert.rejects(late, { name: 'AbortError' });
+});
+
+test('an edit refused because the document changed meanwhile is told apart from other refusals', async () => {
+  answer(409, '{"error":"Changed","stale":true}');
+  await assert.rejects(api('/documents/D1', { method: 'PATCH', body: {} }), { message: 'Changed', stale: true });
+  answer(409, '{"error":"Name differs"}');
+  await assert.rejects(api('/documents/D1', { method: 'PATCH', body: {} }), { message: 'Name differs', stale: false });
+});

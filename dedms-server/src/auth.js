@@ -76,7 +76,8 @@ export function startSession(db, res, user, req, config) {
   const token = randomBytes(32).toString('base64url');
   const at = now();
   db.run('INSERT INTO sessions (id, user_id, created_at, last_seen, ip) VALUES (?, ?, ?, ?, ?)', sha256(token), user.id, at, at, req.ip || '');
-  db.run('UPDATE users SET last_login = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', at, user.id);
+  db.run('UPDATE users SET last_login = ? WHERE id = ?', at, user.id);
+  db.run('DELETE FROM login_failures WHERE user_id = ? AND ip = ?', user.id, req.ip || '');
   const { expiryDays } = db.setting('security');       // an expired password must be replaced before anything else
   if (expiryDays > 0) db.run('UPDATE users SET must_change_password = 1 WHERE id = ? AND password_changed_at < ?', user.id, new Date(Date.now() - expiryDays * 864e5).toISOString());
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: config.cookieSecure, path: '/' });
@@ -152,19 +153,18 @@ export async function sendCode(db, user, mailer) {
   return challenge;
 }
 
-/** Returns the user if the code is right. Throws otherwise; the code dies after too many wrong tries. */
+/** Returns { user, right }: whose code it is, and if it was right. Throws if it has expired; it dies after too many wrong tries. */
 export function checkCode(db, challenge, code) {
   const id = sha256(String(challenge || ''));
   const row = db.get('SELECT * FROM login_codes WHERE challenge = ?', id);
   if (!row || row.expires_at < now()) throw fail(401, 'This code has expired. Sign in again to get a new one.');
   if (row.attempts >= CODE_ATTEMPTS) { db.run('DELETE FROM login_codes WHERE challenge = ?', id); throw fail(401, 'Too many wrong codes. Sign in again to get a new one.'); }
   const given = Buffer.from(sha256(String(challenge) + String(code || '')));
-  if (!timingSafeEqual(given, Buffer.from(row.code_hash))) {
+  const right = timingSafeEqual(given, Buffer.from(row.code_hash));
+  if (!right) {
     db.run('UPDATE login_codes SET attempts = attempts + 1 WHERE challenge = ?', id);
-    throw fail(401, 'That code is not correct');
-  }
-  db.run('DELETE FROM login_codes WHERE challenge = ?', id);
-  return db.get('SELECT * FROM users WHERE id = ? AND active = 1', row.user_id);
+  } else db.run('DELETE FROM login_codes WHERE challenge = ?', id);
+  return { user: db.get('SELECT * FROM users WHERE id = ? AND active = 1', row.user_id), right };
 }
 
 /* ── Slowing down password guessing ── */

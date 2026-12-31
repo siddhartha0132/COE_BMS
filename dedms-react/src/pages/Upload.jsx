@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useBlocker } from 'react-router-dom';
 import Icon from '../components/Icon';
+import FormModal from '../components/FormModal';
 import { Empty, PageHead, Pager, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
 import { api } from '../lib/api';
 import { useApi } from '../lib/useApi';
-import { fieldsFor, isOn, listOpts, typeByCode, typeOpts } from '../lib/lookups';
+import { fieldsFor, listOpts, typeByCode, typeOpts } from '../lib/lookups';
 import { bytes, count, initials, num } from '../lib/format';
 
 /* One batch: up to 2,000 files or 2 GB. Each file is read automatically, matched to a student in
@@ -33,7 +34,7 @@ function missing(file) {
   return out;
 }
 
-/** error · reading · details (required fields missing) · review (a check failed) · verified · accepted (passed by a person) */
+/** error · reading · details (required fields missing) · review (a check failed) · verified · accepted (passed by a person; `accepted` holds the reason) */
 function stateOf(file) {
   if (file.status === 'error') return 'error';
   if (file.status === 'queued') return 'reading';
@@ -48,7 +49,7 @@ const needsPerson = (state) => state === 'details' || state === 'review';
 function toForm(file) {
   const form = new FormData();
   form.append('file', file.blob, file.name);
-  form.append('meta', JSON.stringify({ meta: file.meta, conf: file.conf, accepted: file.accepted, text: file.text }));
+  form.append('meta', JSON.stringify({ meta: file.meta, conf: file.conf, override: file.accepted }));
   return form;
 }
 
@@ -102,7 +103,7 @@ function summaryOf(file, state) {
 }
 
 /** The right-hand panel: what was read from the selected file (editable) and how it cross-checked. */
-function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
+function ReviewPanel({ file, state, showMissing, onChange, canAccept, onAccept }) {
   if (!file) return <Empty title="No file selected"><p>Add files, then pick one to see what was read from it and how it cross-checked.</p></Empty>;
 
   const head = (
@@ -187,8 +188,8 @@ function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
             </ul>
             {state === 'review' && (
               <div className="xcheck-acts">
-                <button type="button" className="btn btn-sm btn-outline" onClick={onAccept}>Accept as correct</button>
-                <span className="hint">Only after comparing with the scan. It is recorded as accepted by hand.</span>
+                {canAccept && <button type="button" className="btn btn-sm btn-outline" onClick={onAccept}>Accept as correct</button>}
+                <span className="hint">{canAccept ? 'Only after comparing with the scan. It is recorded as accepted by hand, with your reason.' : 'Correct the details, or have someone who may accept failed checks upload it.'}</span>
               </div>
             )}
           </div>
@@ -199,7 +200,7 @@ function ReviewPanel({ file, state, showMissing, onChange, onAccept }) {
 }
 
 export default function Upload() {
-  const db = useDB();
+  useDB();
   const { can, refresh } = useSession();
   const toast = useToast();
   const [files, setFiles] = useState([]);
@@ -211,6 +212,7 @@ export default function Upload() {
   const [sending, setSending] = useState(null);       // { done, all } while documents are being submitted
   const register = useApi('/students?size=1').data;
   const [dragOver, setDragOver] = useState(false);
+  const [accepting, setAccepting] = useState(false);  // asking why the selected file is accepted although a check failed
   const nextId = useRef(0);
 
   const { data: reader } = useApi('/read/health');
@@ -219,26 +221,21 @@ export default function Upload() {
   const inFlight = useRef(new Map());      // file id -> AbortController
   const change = (id, values) => setFiles((all) => all.map((x) => (x.id === id ? { ...x, ...(typeof values === 'function' ? values(x) : values) } : x)));
   useEffect(() => {
-    const context = {
-      types: db.docTypes.filter(isOn).map((t) => ({ code: t.code, name: t.name, link: t.link, notes: t.notes || '' })),
-      departments: db.departments.filter(isOn).map((d) => ({ code: d.code, name: d.name })),
-    };
     files.forEach((f) => {
       if (f.status !== 'queued' || inFlight.current.has(f.id) || inFlight.current.size >= AT_ONCE) return;
       const control = new AbortController();
       inFlight.current.set(f.id, control);
       const body = new FormData();
       body.append('file', f.blob, f.name);
-      body.append('context', JSON.stringify(context));
       api('/read', { method: 'POST', body, signal: control.signal }).then(
-        (r) => ({ meta: r.fields || {}, ocr: r.sources || {}, conf: r.confidence || 0, text: r.text || '', readNote: '' }),
+        (r) => ({ meta: r.fields || {}, ocr: r.sources || {}, conf: r.confidence || 0, readNote: '' }),
         (err) => ({ meta: {}, ocr: {}, conf: 0, readNote: err.message }),
       ).then((read) => {
         inFlight.current.delete(f.id);
         if (!control.signal.aborted) change(f.id, { ...read, status: 'ready' });
       });
     });
-  }, [files, db]);
+  }, [files]);
   useEffect(() => {
     const requests = inFlight.current;
     return () => requests.forEach((control) => control.abort());      // leaving the page stops what is still being read
@@ -282,7 +279,7 @@ export default function Upload() {
       const ext = x.name.includes('.') ? x.name.split('.').pop().toLowerCase() : '';
       added.push({
         id: nextId.current, name: x.name, sizeKB, ext, status: OK_EXT.includes(ext) ? 'queued' : 'error',
-        meta: {}, ocr: {}, blob: x.blob, readNote: '', conf: 0, text: '', check: null, accepted: false, failed: '',
+        meta: {}, ocr: {}, blob: x.blob, readNote: '', conf: 0, check: null, accepted: '', failed: '',
       });
     });
     const leftOut = list.filter((x) => !x.name.startsWith('.')).length - added.length;
@@ -302,7 +299,7 @@ export default function Upload() {
       const ocr = { ...f.ocr };
       delete ocr[key];                    // once edited by hand, the value is no longer "from OCR"
       const meta = { ...f.meta, [key]: value };
-      return { ...f, meta, ocr, accepted: false, failed: '', check: null };
+      return { ...f, meta, ocr, accepted: '', failed: '', check: null };
     });
   };
   const remove = (id) => {
@@ -322,6 +319,14 @@ export default function Upload() {
   const waiting = files.filter((f) => stateFor(f) === 'reading').length;
   const valid = files.length - unsupported.length;
   const totalKB = files.reduce((a, f) => a + f.sizeKB, 0);
+  useEffect(() => {
+    if (!valid) return undefined;
+    const warn = (e) => e.preventDefault();           // closing or reloading the page would lose the batch
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [valid]);
+  useBlocker(({ currentLocation, nextLocation }) => valid > 0 && nextLocation.pathname !== currentLocation.pathname
+    && !window.confirm('Leave this page? The files that are not submitted yet will be lost.'));
   const step = !valid ? 1 : waiting ? 2 : toCheck.length ? 3 : 4;
 
   const shown = filter === 'ok' ? ready : filter === 'check' ? toCheck : filter === 'error' ? unsupported : files;
@@ -343,7 +348,7 @@ export default function Upload() {
       setSending({ done: sent.size + refused.size, all: ready.length });
     });
     setSending(null);
-    const left = (all) => all.filter((f) => !sent.has(f.id)).map((f) => (refused.has(f.id) ? { ...f, failed: refused.get(f.id), accepted: false, check: null } : f));
+    const left = (all) => all.filter((f) => !sent.has(f.id)).map((f) => (refused.has(f.id) ? { ...f, failed: refused.get(f.id), accepted: '', check: null } : f));
     const rest = left(files);
     if (sent.size) toast(`${count(sent.size, 'document')} submitted for approval.`, 'ok');
     if (refused.size) toast(`${count(refused.size, 'file was', 'files were')} not accepted by the server. The reason is shown on each.`, 'bad');
@@ -369,7 +374,7 @@ export default function Upload() {
       </ol>
 
       {register && register.total === 0 && (
-        <div className="banner banner-warn"><span><Icon name="alert" /> The student register is empty, so no document can be matched to a student. Import it in Masters › Student register.</span></div>
+        <div className="banner banner-warn"><span><Icon name="alert" /> The student register has no students for your account, so no document can be matched to a student. It is imported in Masters › Student register.</span></div>
       )}
       {submitted > 0 && (
         <div className="banner banner-ok">
@@ -471,9 +476,19 @@ export default function Upload() {
 
         <div className="card">
           <fieldset className="plain" disabled={Boolean(sending)}><ReviewPanel file={selectedFile} state={selectedFile && stateFor(selectedFile)} showMissing={showMissing} onChange={setField}
-            onAccept={() => edit((f) => ({ ...f, accepted: true, failed: '' }))} /></fieldset>
+            canAccept={can('override')} onAccept={() => setAccepting(true)} /></fieldset>
         </div>
       </div>
+
+      {accepting && (
+        <FormModal title={'Accept ' + selectedFile.name} intro="A check failed for this file. Accept it only after comparing the details with the scan." submit="Accept as correct"
+          fields={[{ key: 'reason', label: 'Reason', type: 'textarea', required: true, hint: 'At most 300 characters. It is kept in the audit log.' }]}
+          onSubmit={({ reason }) => {
+            if (!reason || reason.length > 300) { toast('Give a reason of at most 300 characters.', 'bad'); return false; }
+            return edit((f) => ({ ...f, accepted: reason, failed: '' }));
+          }}
+          onClose={() => setAccepting(false)} />
+      )}
     </>
   );
 }

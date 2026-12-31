@@ -12,6 +12,8 @@ import {
 } from '../auth.js';
 import { Invalid, audit, email, text } from '../util.js';
 
+const CODES = 5;                      // sent to one account in this many minutes, unless it gets in
+const MINUTES = 15;
 const WRONG = 'The email address or password is not correct';
 const fail = (status, message) => Object.assign(new Error(message), { status });
 // Hashing a password takes a moment. Doing the same work for an unknown address keeps the answer time
@@ -23,6 +25,35 @@ export function authRoutes({ db, config, mailer }) {
   const router = Router();
   const loginThrottle = createLoginThrottle();
 
+  /** Too many wrong passwords or codes lock the account for the address they came from, so that a stranger cannot lock its
+      owner out. Wrong codes, which only someone with the password can send, and ten times as many tries lock it everywhere. */
+  function locked(req, user) {
+    const { lockout, lockMinutes } = db.setting('security');
+    const n = db.get('SELECT COUNT(*) AS everywhere, SUM(ip = ?) AS here, SUM(is_code) AS codes FROM login_failures WHERE user_id = ? AND at > ?',
+      req.ip || '', user.id, new Date(Date.now() - lockMinutes * 60000).toISOString());
+    return n.here >= lockout || n.codes >= lockout || n.everywhere >= lockout * 10;
+  }
+  /** Counts a wrong password or code. Asking for another code does not start over. */
+  function failed(req, user, detail, isCode = 0) {
+    db.run('INSERT INTO login_failures (user_id, ip, at, is_code) VALUES (?, ?, ?, ?)', user.id, req.ip || '', now(), isCode);
+    audit(db, req, locked(req, user) ? 'Account locked' : 'Sign-in failed', { detail, user: null, target: `user:${user.id}` });
+  }
+
+  /** Emails a code and returns its challenge. */
+  function askForCode(req, user) {
+    const target = `user:${user.id}`;
+    if (!mailer) {
+      audit(db, req, 'Sign-in failed', { detail: `${user.email} (no mail server to send the code)`, user: null, target });
+      throw fail(503, 'This account needs an emailed code, and no mail server is set up to send it. SMTP_URL must be set on the server.');
+    }
+    const since = [new Date(Date.now() - MINUTES * 60000).toISOString(), user.last_login || ''].sort()[1];
+    if (db.get("SELECT COUNT(*) AS n FROM audit WHERE target = ? AND action = 'Sign-in code' AND at > ?", target, since).n >= CODES) {
+      throw fail(429, `Too many codes were sent to this account. Wait ${MINUTES} minutes and try again.`);
+    }
+    audit(db, req, 'Sign-in code', { detail: user.email, user: null, target });
+    return sendCode(db, user, mailer);
+  }
+
   router.post('/auth/login', loginThrottle, async (req, res) => {
     const address = email(req.body.email);
     const password = text(req.body.password, 'Password', { max: 200 });
@@ -33,20 +64,16 @@ export function authRoutes({ db, config, mailer }) {
       audit(db, req, 'Sign-in failed', { detail: address, user: null });
       throw fail(401, WRONG);
     }
-    if (user.locked_until && user.locked_until > now()) {
+    if (locked(req, user)) {
       throw fail(423, 'This account is locked after too many wrong passwords. Try again later or ask an administrator.');
     }
     if (!(await verifyPassword(password, user.password_hash))) {
-      const policy = db.setting('security');
-      const failed = user.failed_logins + 1;
-      const lock = failed >= policy.lockout ? new Date(Date.now() + policy.lockMinutes * 60000).toISOString() : null;
-      db.run('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?', lock ? 0 : failed, lock, user.id);
-      audit(db, req, lock ? 'Account locked' : 'Sign-in failed', { detail: address, user: null, target: `user:${user.id}` });
+      failed(req, user, address);
       throw fail(401, WRONG);
     }
 
     if (needsCode(db, user)) {
-      const challenge = await sendCode(db, user, mailer);
+      const challenge = await askForCode(req, user);
       return res.json({ step: 'code', challenge, sentTo: mask(user.email) });
     }
     startSession(db, res, user, req, config);
@@ -55,8 +82,9 @@ export function authRoutes({ db, config, mailer }) {
   });
 
   router.post('/auth/code', loginThrottle, (req, res) => {
-    const user = checkCode(db, req.body.challenge, text(req.body.code, 'Code', { max: 12 }));
-    if (!user) throw fail(401, WRONG);
+    const { user, right } = checkCode(db, req.body.challenge, text(req.body.code, 'Code', { max: 12 }));
+    if (!user || locked(req, user)) throw fail(401, WRONG);
+    if (!right) { failed(req, user, `${user.email} (wrong code)`, 1); throw fail(401, 'That code is not correct'); }
     startSession(db, res, user, req, config);
     audit(db, req, 'Sign in', { detail: 'Email + password + emailed code', user });
     res.json({ step: 'done', user: publicUser(db, db.get('SELECT * FROM users WHERE id = ?', user.id)) });
@@ -69,6 +97,7 @@ export function authRoutes({ db, config, mailer }) {
       if (!user) throw fail(503, 'No Super Administrator exists yet. Run: npm run setup');
       startSession(db, res, user, req, config);
       audit(db, req, 'Sign in', { detail: 'Open sign-in (development setting)', user });
+      console.warn(`WARNING: open sign-in, without a password, as ${user.email} from ${req.ip}`);
       res.json({ step: 'done', user: publicUser(db, db.get('SELECT * FROM users WHERE id = ?', user.id)) });
     });
   }

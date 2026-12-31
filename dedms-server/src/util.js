@@ -14,10 +14,12 @@ export function readConfig(env = process.env) {
     keyFile: env.KEY_FILE || './dedms.key',           // encrypts the scans; keep it out of DATA_DIR and BACKUP_DIR
     backupDir: env.BACKUP_DIR || './backups',
     readerUrl: (env.READER_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
+    readerSecret: env.READER_SECRET || '',            // the same value as in dedms-reader
     chatModel: env.CHAT_MODEL || 'qwen3.5:2b',        // both run in Ollama on this machine (OLLAMA_URL)
     embedModel: env.EMBED_MODEL || 'qwen3-embedding:0.6b',
     portalDir: env.PORTAL_DIR || '../dedms-react/dist',
     tlsCert: env.TLS_CERT || '', tlsKey: env.TLS_KEY || '',
+    allowLogMfa: env.ALLOW_LOG_MFA === 'true',        // development only: write sign-in codes to the server log
     smtpUrl: env.SMTP_URL || '', mailFrom: env.MAIL_FROM || '',
   };
 }
@@ -65,11 +67,11 @@ export function paging(query, defaultSize = 25) {
 /** Adds one line to the audit log. `user` defaults to the signed-in user; pass null for the system. */
 export function audit(db, req, action, { target = '', detail = '', user = req && req.user } = {}) {
   db.run('INSERT INTO audit (at, user_id, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    now(), user ? user.id : null, user ? user.email : 'system', action, String(target), String(detail).slice(0, 500), (req && req.ip) || '');
+    now(), user ? user.id : null, user ? user.email : 'system', action, String(target), String(detail).slice(0, 2000), (req && req.ip) || '');
 }
 
 /* ── Mail ── */
-/* Until SMTP_URL is set, messages are written to the server log. */
+/* Development only (ALLOW_LOG_MFA=true): messages are written to the server log, where whoever reads it can sign in with them. */
 export const logMailer = {
   async send({ to, subject, text: body }) {
     console.log(`[mail not sent: no mail server configured]\n  To: ${to}\n  Subject: ${subject}\n  ${body}`);

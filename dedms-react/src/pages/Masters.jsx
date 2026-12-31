@@ -6,21 +6,11 @@ import { ActiveBadge, PageHead, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { db, mutate, useDB } from '../store/store';
 import { api } from '../lib/api';
-import { count } from '../lib/format';
 import StudentRegister from './StudentRegister';
 
 const LINK = { student: 'One student', group: 'Department and batch', wide: 'Whole college' };
 const SCOPE = { student: 'Student documents', general: 'Other documents', all: 'All documents' };
 const options = (map) => Object.entries(map);
-const MIN_SAMPLES = 3;
-function Samples({ n }) {
-  return (
-    <>
-      {count(n, 'scan')}{' '}
-      <span className={'badge badge-plain ' + (n >= MIN_SAMPLES ? 'badge-ok' : 'badge-warn')}>{n >= MIN_SAMPLES ? 'Ready' : `Add ${MIN_SAMPLES - n} more`}</span>
-    </>
-  );
-}
 
 /* One entry per master list: the server's name for it, its table columns and its add/edit form.
    Adding a department, program, document type or metadata field needs no code change: every other page
@@ -47,15 +37,15 @@ const MASTERS = {
     ],
   },
   doctypes: {
-    path: 'doc-types', label: 'Document types', one: 'document type', list: () => db.docTypes, samples: true,
-    note: 'The built-in reader recognises a type by its name printed on the document. “How to recognise it” notes help only when a reading model is installed; format samples are not used yet.',
-    cols: ['Code', 'Document type', 'Belongs to', 'Format samples', 'Status'],
-    row: (x) => [x.code, <strong>{x.name}</strong>, LINK[x.link], <Samples n={x.samples || 0} />, <ActiveBadge active={x.active} />],
+    path: 'doc-types', label: 'Document types', one: 'document type', list: () => db.docTypes,
+    note: 'The built-in reader recognises a type by its name printed on the document. “How to recognise it” notes help only when a reading model is installed.',
+    cols: ['Code', 'Document type', 'Belongs to', 'Status'],
+    row: (x) => [x.code, <strong>{x.name}</strong>, LINK[x.link], <ActiveBadge active={x.active} />],
     fields: (x) => [
       { key: 'code', label: 'Code', required: true, value: x.code, readonly: Boolean(x.code), placeholder: 'e.g. TR' },
       { key: 'name', label: 'Document type', required: true, value: x.name, placeholder: 'e.g. Transcript' },
       { key: 'link', label: 'Each document belongs to', type: 'select', value: x.link || 'student', options: options(LINK), hint: 'Decides which metadata fields are asked for at upload.' },
-      { key: 'notes', label: 'How to recognise it (optional)', type: 'textarea', value: x.notes, placeholder: 'e.g. The heading says GRADE CARD. The USN is printed after “USN :” near the top left.', hint: 'Given to the reading service together with the format samples.' },
+      { key: 'notes', label: 'How to recognise it (optional)', type: 'textarea', value: x.notes, placeholder: 'e.g. The heading says GRADE CARD. The USN is printed after “USN :” near the top left.', hint: 'Given to the reading model, if one is installed.' },
     ],
   },
   fields: {
@@ -128,7 +118,6 @@ export default function Masters() {
                     {M.row(x).map((cell, i) => <td key={M.cols[i]}>{cell}</td>)}
                     <td>
                       <span className="rowacts">
-                        {M.samples && <button type="button" className="btn btn-sm btn-outline" disabled title="The reader does not learn from samples yet">Add samples</button>}
                         <button type="button" className="btn btn-sm btn-light" disabled={locked} title={why} onClick={() => setEditing({ item: x, isNew: false })}>Edit</button>
                         <button type="button" className="btn btn-sm btn-light" disabled={locked} title={why} onClick={() => toggle(x)}>{x.active ? 'Deactivate' : 'Activate'}</button>
                       </span>

@@ -2,6 +2,7 @@
 export async function api(path, { method = 'GET', body, signal } = {}) {
   const form = body instanceof FormData;               // files; the browser sets the content type itself
   const text = body instanceof Blob;                   // a CSV file
+  const passOnAbort = (err) => { if (err.name === 'AbortError') throw err; };      // called off by the page itself: nothing went wrong
   let res;
   try {
     res = await fetch('/api' + path, {
@@ -10,10 +11,11 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
       body: form || text ? body : body && JSON.stringify(body),
       signal,
     });
-  } catch { /* no connection: handled below, like a proxy that cannot reach the server */ }
-  const data = res && await res.json().catch(() => null);
+  } catch (err) { passOnAbort(err); /* no connection: handled below, like a proxy that cannot reach the server */ }
+  const data = res && await res.json().catch(passOnAbort);
   if (res && res.ok && data) return data;
   // The session ended. /auth/ paths also answer 401, for a wrong password or code.
   if (res && res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('dedms-signed-out'));
-  throw new Error((data && data.error) || 'The server is not responding. Try again in a moment.');
+  // `stale`: the edit was refused because somebody else changed the document meanwhile.
+  throw Object.assign(new Error((data && data.error) || 'The server is not responding. Try again in a moment.'), { stale: Boolean(data && data.stale) });
 }

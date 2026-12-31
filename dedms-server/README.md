@@ -6,13 +6,14 @@ audit log are in one database file; the scans are encrypted files beside it, all
 ## Run it
 
 Needs Node.js 22.13 or newer. The packages of `../dedms-reader` must be installed too: this server uses its code
-to draw pages. Run the reader as well, so uploads are read automatically.
+to draw pages, and does not start without them. Run the reader as well, so uploads are read automatically.
 
 ```bash
 (cd ../dedms-reader && npm install)
 npm install
 cp .env.example .env
 npm run setup -- --email you@college.example --name "Your Name"     # once: creates the first Super Administrator
+# in .env, set SMTP_URL, or ALLOW_LOG_MFA=true to try it without a mail server
 npm start
 ```
 
@@ -49,17 +50,19 @@ Environment variables, read from `.env` if the file exists.
 | `KEY_FILE` | `./dedms.key` | The key that encrypts the scans, created at first start |
 | `BACKUP_DIR` | `./backups` | Where the backup goes. Use another disk or machine |
 | `READER_URL` | `http://127.0.0.1:8787` | The reading service |
+| `READER_SECRET` | none | Shared with the reading service, which then refuses everybody else. Set the same value in `dedms-reader/.env` |
 | `OLLAMA_URL` | `http://localhost:11434` | Where Ollama listens |
 | `CHAT_MODEL` | `qwen3.5:2b` | The model that answers. A larger one answers better if the GPU has room. Cloud models are refused |
 | `EMBED_MODEL` | `qwen3-embedding:0.6b` | The model that finds text by meaning |
 | `PORTAL_DIR` | `../dedms-react/dist` | The built portal, served at `/` if it exists |
 | `TLS_CERT` / `TLS_KEY` | none | Certificate and key files. Set both to serve HTTPS directly |
-| `SMTP_URL` / `MAIL_FROM` | none | The college's mail server, for sign-in codes |
+| `SMTP_URL` / `MAIL_FROM` | none | The college's mail server, for sign-in codes. Without it, accounts that need a code cannot sign in |
+| `ALLOW_LOG_MFA` | `false` | Development only. Without a mail server, writes sign-in codes to the server log. Whoever reads the log can use them |
 | `COOKIE_SECURE` | `false` | Set to `true` when a proxy handles HTTPS. Always on when `TLS_CERT` is set |
 | `TRUST_PROXY` | `false` | Set to `true` when running behind nginx or another reverse proxy |
-| `OPEN_SIGNIN` | `false` | Development only. Lets anyone enter as Super Administrator without a password. Never use with real records |
+| `OPEN_SIGNIN` | `false` | Development only. Lets anyone enter as Super Administrator without a password. The server refuses to start with it if `HOST` is not this machine only, if `TRUST_PROXY` is on, or if the database holds documents other than those of `npm run sample` |
 
-Password rules, lockout, session timeout and the MFA policy are not here: they are changed in the portal's
+Password rules, lockout, session timeout, the MFA policy and approval of own uploads are not here: they are changed in the portal's
 Settings and stored in the database.
 
 ## How sign-in works
@@ -74,14 +77,21 @@ Protections in place:
 
 - Passwords are stored only as scrypt hashes.
 - A wrong password and an unknown address get the same answer.
-- Five wrong passwords lock the account for 15 minutes; one address may fail 20 sign-ins in 5 minutes.
+- Five wrong passwords or codes within 15 minutes lock the account for the address they came from, so a stranger cannot lock its
+  owner out. Five wrong codes, or 50 wrong passwords, lock it everywhere. One address may fail 20 sign-ins in 5 minutes.
+  Behind a reverse proxy, set `TRUST_PROXY=true`, or everyone seems to come from one address.
+- An account is sent at most 5 codes in 15 minutes, unless it gets in. Codes sent and wrong ones are in the audit log.
 - A new or reset account gets a temporary password that must be changed before anything else works.
 - Deactivating someone, changing their role or resetting their password signs them out at once.
 - The last Super Administrator cannot be removed or demoted.
 - Requests that change anything must come from the portal (a required header plus a same-site cookie).
 - The audit log cannot be edited or deleted, even directly in the database.
+- The browser is told to load only the portal's own files and never to show it inside another site (Content-Security-Policy,
+  X-Frame-Options). With `COOKIE_SECURE` or `TLS_CERT` it is also told to use only HTTPS for this address for a year
+  (Strict-Transport-Security), so set them only once HTTPS is there to stay.
 
-Until `SMTP_URL` is set, sign-in codes are written to the server log instead of being sent.
+**Set `SMTP_URL` before the first sign-in.** Until then, accounts that need a code are refused, and by default that is every
+Super Administrator. To try the system without a mail server, set `ALLOW_LOG_MFA=true`: codes then appear in the server log.
 
 ## Documents, the key and backups
 
@@ -89,7 +99,15 @@ Until `SMTP_URL` is set, sign-in codes are written to the server log instead of 
   Without it no scan can be opened, and nobody can recover it.
 - The database itself (names, USNs, the text read from scans) is not encrypted, and neither is its copy in the
   backup. Turn on disk encryption, such as BitLocker, for both disks.
-- An account limited to a department sees only that department's documents and college-wide ones.
+- An account limited to a department sees only that department's documents and college-wide ones, and only that
+  department's students. The cross-check, filters and reports tell it nothing about the others. In the audit log it sees what
+  happened to those documents and what else its own department's people did, and it can import only its own students.
+- The text and confidence stored with a document are what this server read from the scan, never what the browser sent.
+- A document that fails the cross-check, when uploaded or when its details are changed, needs the *override* permission
+  (Users › Role permissions; at first only Super Administrators have it) and a reason, which the audit log keeps.
+- If two people edit the same details at once, the second is told so and nothing is overwritten.
+- Nobody approves or rejects their own upload, unless Settings › Security allows it. A Super Administrator can do so for
+  a document they pick (not with "Select all"), and the audit log says that it was an override.
 - The backup runs by schedule and from Settings › Back up now. A scan deleted in the portal stays in the backup.
 
 To restore, stop the server, move the old `DATA_DIR` away and run:

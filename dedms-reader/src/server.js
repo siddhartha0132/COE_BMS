@@ -6,18 +6,32 @@
    It runs on the college's own server next to Ollama. Scans are held in memory while they are read
    and are never written to disk or sent anywhere else.
 
-   It has no sign-in of its own, so by default it listens on this machine only (127.0.0.1).
-   Put it behind the portal's backend before exposing it on the network. */
+   It has no sign-in of its own, so by default it listens on this machine only (127.0.0.1). To listen on the
+   network it needs READER_SECRET, which the portal's backend sends with every request. */
 import http from 'node:http';
-import { Readable } from 'node:stream';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { isLocal, number } from './env.js';
+import { AT_ONCE } from './ocr.js';
 import { installedModels, ollamaUrl, version } from './ollama.js';
 import { MODEL, readDocument } from './reader.js';
 
-const PORT = Number(process.env.PORT || 8787);
+const PORT = number('PORT', 8787, 0, 65535);
 const HOST = process.env.HOST || '127.0.0.1';
 const ALLOW_ORIGIN = process.env.ALLOW_ORIGIN || 'http://localhost:5173';      // the portal's address
-const MAX_FILE_MB = Number(process.env.READER_MAX_FILE_MB || 60);
-const AT_ONCE = Number(process.env.READER_AT_ONCE || 1);                       // files read at the same time
+const MAX_FILE_MB = number('READER_MAX_FILE_MB', 60, 1);
+const MAX_WAITING = number('READER_MAX_WAITING', 30, 0);                       // each one waiting holds its file in memory
+const SECRET = process.env.READER_SECRET || '';
+
+if (!SECRET && !isLocal(HOST)) {
+  console.error(`HOST is ${HOST}, which other machines can reach, but READER_SECRET is not set. Set the same READER_SECRET here and in dedms-server, or use HOST=127.0.0.1.`);
+  process.exit(1);
+}
+if (/[:-]cloud$/.test(MODEL)) {
+  console.error(`READER_MODEL is ${MODEL}, which runs on Ollama's cloud and would send the scans off this machine. Choose a local model.`);
+  process.exit(1);
+}
+const digest = (s) => createHash('sha256').update(s).digest();
+const allowed = (req) => !SECRET || timingSafeEqual(digest(req.headers['x-reader-secret'] || ''), digest(SECRET));
 
 /* A waiting line, so a batch of 2,000 uploads reaches the model a few at a time. */
 let running = 0;
@@ -74,13 +88,37 @@ function checkContext(raw) {
   };
 }
 
+/** The whole body, counted as it arrives: a request sent in chunks does not say how long it is. */
+async function bodyOf(req) {
+  const limit = MAX_FILE_MB * 1024 * 1024;
+  const chunks = [];
+  let size = Number(req.headers['content-length'] || 0);
+  if (size <= limit) {
+    size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > limit) break;
+      chunks.push(chunk);
+    }
+  }
+  if (size <= limit) return Buffer.concat(chunks);
+  req.resume();                    // the rest is thrown away; cutting the connection would lose the answer
+  throw fail(413, `The file is larger than ${MAX_FILE_MB} MB`);
+}
+
+let inside = 0;                    // requests being received, waiting or read
 async function read(req) {
-  const size = Number(req.headers['content-length'] || 0);
-  if (size > MAX_FILE_MB * 1024 * 1024) throw fail(413, `The file is larger than ${MAX_FILE_MB} MB`);
+  if (inside >= AT_ONCE + MAX_WAITING) throw fail(503, 'The reading service is busy. Try again in a moment.');
+  inside += 1;
+  try { return await readOne(req); } finally { inside -= 1; }
+}
+
+async function readOne(req) {
   let form;
   try {
-    form = await new Request('http://reader.local/read', { method: 'POST', headers: req.headers, body: Readable.toWeb(req), duplex: 'half' }).formData();
-  } catch {
+    form = await new Response(await bodyOf(req), { headers: { 'content-type': req.headers['content-type'] || '' } }).formData();
+  } catch (err) {
+    if (err.status) throw err;
     throw fail(400, 'Send the scan as multipart form data with the fields "file" and "context"');
   }
   const file = form.get('file');
@@ -96,8 +134,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, { 'access-control-allow-origin': ALLOW_ORIGIN, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '600' });
       res.end();
+    } else if (!allowed(req)) {
+      send(res, 401, { error: 'The reading service was called without the right READER_SECRET' });
     } else if (req.method === 'GET' && pathname === '/health') {
-      send(res, 200, await health());
+      const state = await health();
+      send(res, state.ok ? 200 : 503, state);
     } else if (req.method === 'POST' && pathname === '/read') {
       send(res, 200, await read(req));
     } else {
@@ -111,7 +152,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, async () => {
-  console.log(`DEDMS reading service on http://${HOST}:${PORT}  (portal allowed from ${ALLOW_ORIGIN})`);
+  console.log(`DEDMS reading service on http://${HOST}:${server.address().port}  (portal allowed from ${ALLOW_ORIGIN})`);
   const state = await health();
   console.log(state.ok
     ? `Ready: ${MODEL ? `Ollama ${state.ollamaVersion}, model ${MODEL}` : state.model}, reading ${AT_ONCE} file(s) at a time.`

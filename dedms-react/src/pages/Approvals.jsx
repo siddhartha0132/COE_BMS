@@ -43,7 +43,7 @@ export default function Approvals() {
     return ok;
   };
   const approveOne = (id) => act('/documents/approve', { ids: [id] }, () => toast(`${id} approved. It is now visible in search.`, 'ok'));
-  const approveChosen = () => act('/documents/approve', everything ? { all: true, before: everything } : { ids: [...picked] }, (r) => toast(`${count(r.approved, 'document')} approved.`, 'ok'));
+  const approveChosen = () => act('/documents/approve', everything ? { all: true, before: everything } : { ids: [...picked] }, (r) => toast(`${count(r.approved, 'document')} approved.${r.skipped ? ` Left out: ${count(r.skipped, 'upload')} of your own, for another person to approve.` : ''}`, r.approved ? 'ok' : 'bad'));
 
   const dept = (d) => (deptOf(d.dept) || {}).short || 'All';
   const open = (d) => <Link className="btn btn-sm btn-light" to={'/doc/' + d.id}>Open</Link>;

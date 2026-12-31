@@ -12,7 +12,7 @@ import { api } from '../lib/api';
  *   Step 3: only with a temporary password, choosing a new one.
  */
 export default function Login() {
-  const { user, signedIn, signIn, refresh, signOut } = useSession();
+  const { user, signedIn, signIn, signOut } = useSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [awaiting, setAwaiting] = useState(null);     // { challenge, sentTo } while waiting for the emailed code
@@ -33,12 +33,17 @@ export default function Login() {
     const answer = await api('/auth/login', { method: 'POST', body: { email, password } });
     if (answer.step === 'code') { setAwaiting(answer); setCode(''); } else await signIn(answer.user);
   };
-  const submitCode = async () => signIn((await api('/auth/code', { method: 'POST', body: { challenge: awaiting.challenge, code } })).user);
+  const submitCode = async () => {
+    const answer = await api('/auth/code', { method: 'POST', body: { challenge: awaiting.challenge, code } });
+    setAwaiting(null);                                 // the code is used up, also if signing in fails now
+    await signIn(answer.user);
+  };
   const changePassword = async (form) => {
     const v = Object.fromEntries(new FormData(form));
     if (v.next !== v.again) throw new Error('The two new passwords are not the same.');
     await api('/auth/password', { method: 'POST', body: { current: v.current, next: v.next } });
-    await refresh();
+    startOver();                                       // the temporary password and its code no longer work
+    await signIn({ ...user, mustChangePassword: false });
   };
   const onSubmit = (step) => (e) => { e.preventDefault(); const form = e.currentTarget; attempt(() => step(form)); };
   const startOver = () => { setAwaiting(null); setCode(''); setError(''); setInfo(''); setPassword(''); };
@@ -83,7 +88,7 @@ export default function Login() {
             <button type="button" className="linkbtn" onClick={startOver}>Use a different account</button>
           </div>
         </form>
-        {import.meta.env.DEV && <p className="login-note">Development: no mail server is connected yet, so the code is printed in the dedms-server log.</p>}
+        {import.meta.env.DEV && <p className="login-note">Development: with ALLOW_LOG_MFA=true the code is printed in the dedms-server log.</p>}
       </>
     );
   } else {

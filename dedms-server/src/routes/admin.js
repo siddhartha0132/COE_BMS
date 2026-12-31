@@ -8,6 +8,7 @@ import { Router } from 'express';
 import { endAllSessions, hashPassword, publicUser, requirePerm, temporaryPassword } from '../auth.js';
 import { PERMS } from '../schema.js';
 import { Invalid, audit, choice, email, flag, paging, text, whole } from '../util.js';
+import { limitedTo, visible } from './documents.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const ROLE_NAME = { super: 'Super Administrator', admin: 'Administrator / Uploader', viewer: 'Viewer' };
@@ -71,7 +72,8 @@ export function adminRoutes({ db, backup, changed }) {
   router.post('/users/:id/reset-password', requirePerm('users'), async (req, res) => {
     const user = userById(req.params.id);
     const password = temporaryPassword();
-    db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', await hashPassword(password), user.id);
+    db.run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', await hashPassword(password), user.id);
+    db.run('DELETE FROM login_failures WHERE user_id = ?', user.id);
     endAllSessions(db, user.id);
     audit(db, req, 'User change', { target: `user:${user.id}`, detail: `Reset password for ${user.email}` });
     res.json({ temporaryPassword: password });
@@ -113,6 +115,7 @@ export function adminRoutes({ db, backup, changed }) {
       expiryDays: whole(b.expiryDays, 'Password expiry', { max: 3650 }), lockout: whole(b.lockout, 'Failed attempts before lock', { min: 3, max: 20 }),
       lockMinutes: whole(b.lockMinutes ?? 15, 'Lock duration', { min: 1, max: 1440 }),
       mfa: choice(b.mfa, 'Multi-factor authentication', ['off', 'super', 'staff', 'all']), sessionMin: whole(b.sessionMin, 'Session timeout', { min: 5, max: 720 }),
+      selfApproval: Boolean(flag(b.selfApproval)),
     }),
     storage: (b) => ({ mode: b.mode === 'onprem' ? b.mode : (() => { throw new Invalid('Cloud storage is not connected. Only on-premise storage is available.'); })(), capacityGB: whole(b.capacityGB, 'Capacity', { min: 1, max: 1000000 }) }),
     backup: (b) => {
@@ -127,8 +130,10 @@ export function adminRoutes({ db, backup, changed }) {
     const read = SETTINGS[req.params.key];
     if (!read) throw fail(404, 'Not found');
     const value = read(req.body);
+    const old = db.setting(req.params.key);
+    const differ = Object.keys(value).filter((k) => value[k] !== old[k]).map((k) => `${k} "${old[k] ?? ''}" → "${value[k]}"`);
     db.run('UPDATE settings SET value = ? WHERE key = ?', JSON.stringify(value), req.params.key);
-    audit(db, req, 'Settings change', { detail: `${req.params.key} settings updated` });
+    audit(db, req, 'Settings change', { detail: `${req.params.key} settings: ${differ.join(', ') || 'nothing changed'}` });
     res.json(value);
   });
 
@@ -149,12 +154,17 @@ export function adminRoutes({ db, backup, changed }) {
     if (req.query.target) { where.push('a.target = ?'); params.push(String(req.query.target)); }
     const days = Number(req.query.days);
     if (days > 0) { where.push('a.at >= ?'); params.push(new Date(Date.now() - days * 864e5).toISOString()); }
-    const sql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    if (limitedTo(req.user)) {                         // what happened to documents it may see, and what else its own people did
+      const { where: seen, params: values } = visible(req);
+      where.push(`CASE WHEN a.target LIKE 'DOC-%' THEN EXISTS (SELECT 1 FROM documents d WHERE d.id = CAST(substr(a.target, 5) AS INTEGER) AND ${seen.join(' AND ')}) ELSE u.dept = ? AND u.role <> 'super' END`);
+      params.push(...values, limitedTo(req.user));
+    }
+    const sql = `FROM audit a LEFT JOIN users u ON u.id = a.user_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
     res.json({
-      total: db.get(`SELECT COUNT(*) AS n FROM audit a ${sql}`, ...params).n,
+      total: db.get(`SELECT COUNT(*) AS n ${sql}`, ...params).n,
       page, size,
       entries: db.all(`SELECT a.id, a.at, a.user_id AS userId, a.actor, a.action, a.target, a.detail, a.ip, u.name, u.role
-                       FROM audit a LEFT JOIN users u ON u.id = a.user_id ${sql} ORDER BY a.id DESC LIMIT ? OFFSET ?`, ...params, size, offset),
+                       ${sql} ORDER BY a.id DESC LIMIT ? OFFSET ?`, ...params, size, offset),
     });
   });
   router.get('/audit/actions', requirePerm('audit'), (req, res) => {

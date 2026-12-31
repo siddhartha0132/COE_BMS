@@ -30,6 +30,7 @@ npm start
 ```bash
 cd dedms-server
 npm install
+cp .env.example .env                                                # to try it, set ALLOW_LOG_MFA=true in it
 npm run setup -- --email you@college.example --name "Your Name"     # once
 npm start
 ```
@@ -41,8 +42,8 @@ npm run dev
 ```
 
 Then open the address it prints and sign in with that email address and the temporary password `setup`
-printed. Super Administrators are also asked for an emailed code; until a mail server is connected, the
-code is printed in the backend's terminal. Import the student register first (Masters › Student register), since
+printed. Super Administrators are also asked for an emailed code. With `ALLOW_LOG_MFA=true` it is printed in the
+backend's terminal; for real use set `SMTP_URL` instead. With neither, they cannot sign in. Import the student register first (Masters › Student register), since
 uploads are checked against it. To try the portal without real records, run `npm run sample -- add 10000` in
 `dedms-server`. For real use see [`dedms-server/README.md`](dedms-server/README.md): HTTPS, mail,
 backup and the encryption key. See [`dedms-react/README.md`](dedms-react/README.md) for the folder
