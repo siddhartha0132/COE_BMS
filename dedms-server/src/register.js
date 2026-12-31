@@ -1,5 +1,6 @@
 /* Questions the Examination Section asks about its own work, answered by the database alone: a language model reading
    a few documents cannot tell what is missing, how many there are, or when something was uploaded. */
+import { registered, usnParts } from './check.js';
 import { limitedTo } from './routes/documents.js';
 
 const MISSING = /\b(missing|without|lack|lacks|lacking|(not|n['’]t|never)( yet)?( been)? (have|got|uploaded|submitted|filed|scanned|received))\b/i;
@@ -33,6 +34,21 @@ export function period(said, today = new Date()) {
   if (/\bthis month\b/i.test(said)) return range([y, m, 1]);
   if (/\blast month\b/i.test(said)) return range([y, m - 1, 1], [y, m, 0]);
   return null;
+}
+
+const MARKS = /\b(marks?|grades?|results?|[sc]gpa|scored?)\b/i;
+/** "Which batch is 1BF24AI112?": about the student and not about a document. */
+export const asksAboutUsn = (said) => /\b(batch|dept|department|branch|program(me)?|admitted|admission|join(ed)?|graduates?|means?|meaning|decode|who is)\b/i.test(said) && !PAPERS.test(said) && !MARKS.test(said);
+/** Batch, department and program of a USN: from the register, or else from the USN itself. Empty if it is not a valid USN. */
+export function aboutUsn(db, req, usn) {
+  const student = registered(db, usn, limitedTo(req.user));
+  const s = student || usnParts(usn);
+  if (!s) return '';
+  const prog = db.get('SELECT name, sems FROM programs WHERE code = ?', s.prog);
+  const dept = db.get('SELECT name FROM departments WHERE code = ?', s.dept);
+  const years = prog && prog.sems ? `-${String(s.batch + Math.ceil(prog.sems / 2)).slice(-2)}` : '';
+  const facts = `batch ${s.batch}${years}, department ${s.dept} (${dept ? dept.name : 'not in Masters'})${prog ? `, ${prog.name}` : ''}`;
+  return student ? `${usn} is ${student.name}: ${facts}.` : `${usn} means ${facts}. This is worked out from the USN; the student is not in the register, or not in your department.`;
 }
 
 /** Answers "who is missing what" and "how many students" from the student register. Null if the question is neither.

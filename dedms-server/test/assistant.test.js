@@ -1,8 +1,11 @@
 /* The assistant and search by meaning, with a stand-in for the models: vectors are word counts, answers are scripted. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { openLlm } from '../src/llm.js';
 import { createIndex, split } from '../src/passages.js';
+import { parse } from '../src/training.js';
 import { period } from '../src/register.js';
 import { honest } from '../src/routes/assistant.js';
 import { GRADE_CARD, PASSWORD, form, withStaff } from './helper.js';
@@ -107,6 +110,38 @@ test('counts come from the database, and made-up filters are dropped', async (t)
   assert.equal((await ask(s.viewer, 'What is in COE/2026/45?')).body.sources[0].type, 'CIR');
   assert.deepEqual(honest({ ...NONE, sem: 4, ay: '2020-21' }, 'marks of 2020'), { status: 'Approved' });
   assert.equal(honest(NONE, 'which are pending?').status, 'Pending');
+});
+
+test('what training.md teaches is answered from it, and questions about records still go to the database', async (t) => {
+  const trainingFile = fileURLToPath(new URL('../training.md', import.meta.url));
+  const entries = parse(readFileSync(trainingFile, 'utf8'));
+  assert.equal(entries.length, readFileSync(trainingFile, 'utf8').match(/^## /gm).length);       // none lacks its answer
+  assert.deepEqual(parse('intro\r\n## Q?\r\nA\r\nB\r\n## No answer\r\n'), [{ question: 'Q?', answer: 'A\r\nB' }]);
+
+  const llm = fake();
+  const s = await withStaff(t, llm, { trainingFile });
+  for (const { question, answer } of entries) {
+    assert.equal((await ask(s.viewer, question)).body.answer, 'The answer');
+    assert.ok(llm.seen.at(-1).includes(answer), question);
+  }
+  const before = llm.seen.length;
+  await ask(s.staff, 'Why were the documents rejected?');
+  await ask(s.staff, 'How many documents are waiting for approval?');
+  await ask(s.viewer, 'What did Asha Rao score?');
+  assert.equal(llm.seen.length, before);
+});
+
+test('a USN is explained: batch, department and program', async (t) => {
+  const s = await withStaff(t, fake());
+  const says = async (who, q) => (await ask(who, q)).body.answer;
+  assert.match(await says(s.viewer, 'Which batch and department is 1bf24ai112?'), /^1BF24AI112 means batch 2024-28, department AI \(Artificial Intelligence & Machine Learning\), Undergraduate/);
+  assert.match(await says(s.viewer, 'What does 1BM24SCS012 mean?'), /batch 2024-26, department CS .*Postgraduate/);
+  assert.match(await says(s.viewer, 'What does 1BM24PZZ012 mean?'), /batch 2024, department ZZ \(not in Masters\)/);
+  assert.match(await says(s.viewer, '1BF24AI112'), /could not find a document.*batch 2024-28/);
+  assert.match(await says(s.viewer, 'Which batch is 1BM20CS001 in?'), /^1BM20CS001 is Asha Rao: batch 2020-24/);
+  const ec = await s.as('ec@college.example', 'viewer', 'EC');                                  // not told that the student exists
+  assert.match(await says(ec, 'Which batch is 1BM20CS001 in?'), /^1BM20CS001 means batch 2020-24.*or not in your department/);
+  assert.match(await says(s.viewer, 'What marks did 1BM20CS001 of the 2020 batch get?'), /could not find a document/);
 });
 
 test('questions about the section\'s own work are answered by the database', async (t) => {

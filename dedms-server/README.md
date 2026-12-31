@@ -32,6 +32,9 @@ ollama pull qwen3-embedding:0.6b       # finds text by meaning
 - **Search** shows "Related by meaning" under the results of a keyword search.
 - **Assistant** (and the Ask tab of a document) turns a question into filters, lets the database find and count, and
   has the model write an answer from what was found. It sees only what the person asking may see.
+- **To teach the assistant**, add questions and answers to [`training.md`](training.md) and restart the server. The file comes with the
+  code, so every copy teaches its own machine's model at start. The model itself is not retrained: the closest entries are shown to it with
+  each question. Never put student records there.
 - Documents are indexed in the background after upload. Changing `EMBED_MODEL` indexes everything again.
 - Every question is in the audit log with the documents used. Conversations are not stored.
 - Answers can be wrong. The portal says so, and links the documents each answer came from.

@@ -33,6 +33,12 @@ export function sameName(a, b) {
   return editDistance(x, y) <= 2;
 }
 
+/** What a USN says by itself: 1BF24AI112 was admitted in 2024 to department AI. An S or P before the department marks PG or Ph.D. Null if it is not a USN. */
+export function usnParts(usn) {
+  const m = usn.match(/^\d[A-Z]{2}(\d{2})([SP]?)([A-Z]{2})\d{2,3}$/);
+  return m && { batch: 2000 + Number(m[1]), prog: { S: 'PG', P: 'PHD' }[m[2]] || 'UG', dept: m[3] };
+}
+
 /** The register entry with this USN, or null. `only` is the department the account is limited to, '' for none: a student
     of another department gets the same answer as one who does not exist. */
 export const registered = (db, usn, only) => db.get("SELECT usn, name, email, dept, prog, batch FROM students WHERE usn = ? AND ? IN ('', dept)", usn, only) || null;

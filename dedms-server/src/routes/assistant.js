@@ -7,8 +7,9 @@
 import { Router } from 'express';
 import { requirePerm } from '../auth.js';
 import { Invalid, audit, text } from '../util.js';
-import { batchIn, fromRegister, period, semIn, statusIn } from '../register.js';
+import { aboutUsn, asksAboutUsn, batchIn, fromRegister, period, semIn, statusIn } from '../register.js';
 import { idOf, limitedTo, searchSql, select, visible, wordsIn } from './documents.js';
+import { openTraining } from '../training.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 // Measured with qwen3-embedding:0.6b: right documents score 0.36 to 0.63, unrelated ones up to 0.48, so this only drops
@@ -57,8 +58,9 @@ export function honest(found, said) {
   return f;
 }
 
-export function assistantRoutes({ db, llm, index }) {
+export function assistantRoutes({ db, config, llm, index }) {
   const router = Router();
+  const training = openTraining(config.trainingFile, llm);
   const needModels = (req, res, next) => (llm ? next() : next(fail(503, 'The assistant is not set up on this server')));
   const asking = new Set();                            // one question at a time each, so nobody can fill the queue
 
@@ -117,7 +119,17 @@ export function assistantRoutes({ db, llm, index }) {
   }
 
   async function aboutAll(req, messages) {
-    if (GREETING.test(messages.at(-1).content)) return { answer: HELP, sources: [] };
+    const last = messages.at(-1).content;
+    if (GREETING.test(last)) return { answer: HELP, sources: [] };
+    const records = [COUNTING, LISTING, REPORTS, /\bDOC-?\d|\b\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{3}\b/i].some((r) => r.test(last)) || (statusIn(last) === 'Rejected' && /\b(why|reasons?)\b/i.test(last));
+    const taught = await training(last.slice(0, 500), records);
+    if (taught.length) {
+      const answer = await llm.chat([
+        { role: 'system', content: `${RULES}\n\nDOCUMENTS\n${taught.map((e) => `${e.question}\n${e.answer}`).join('\n\n')}\n\nAnswer the question itself in one to three sentences.` },
+        { role: 'user', content: last },
+      ], { signal: req.gone });
+      return { answer, sources: [] };
+    }
     const list = (table) => db.all(`SELECT * FROM ${table} WHERE active = 1`);
     const [depts, types] = [list('departments'), list('doc_types')];
     const oneOf = (rows) => ({ type: 'string', enum: ['', ...rows.map((r) => r.code)] });
@@ -134,7 +146,6 @@ export function assistantRoutes({ db, llm, index }) {
       { role: 'system', content: `${UNDERSTAND}\n- dept: ${codes(depts)}\n- type: ${codes(types)}` },
       { role: 'user', content: messages.map((m) => `${m.role === 'user' ? 'Person' : 'Assistant'}: ${m.content}`).join('\n') },
     ], { schema, maxTokens: 250, signal: req.gone });
-    const last = messages.at(-1).content;
     // The model's rewriting can change what was asked, so it is used only for a follow-up, beside the person's own words.
     const question = (messages.length > 1 ? `${last}\n${found.question || ''}` : last).slice(0, 500);
     // A follow-up is read together with the questions it follows, its own words first. `wants` is the question that says
@@ -158,6 +169,8 @@ export function assistantRoutes({ db, llm, index }) {
     const kind = (t) => t.name.split(' ').at(-1).toLowerCase();
     const short = types.filter((t) => kind(t) !== 'record' && types.filter((x) => kind(x) === kind(t)).length === 1);
     const sure = { dept: (depts.find(named(last)) || depts.find(named(asked)) || {}).code, type: (types.find(named(last)) || types.find(named(asked)) || short.find((t) => new RegExp(`\\b${kind(t).replace(/\W/g, '')}s?\\b`, 'i').test(asked)) || {}).code };
+    const meaning = usn ? aboutUsn(db, req, filters.usn) : '';
+    if (meaning && asksAboutUsn(last)) return { answer: meaning, sources: [] };
     const id = last.match(/\bDOC-?\d{1,15}\b/i);
     const rule = RULE.test(wants);
     if (!id && !rule && REPORTS.test(wants)) return { answer: 'I cannot rank or add up per group or per person. The Reports page shows documents by department, program, batch and type, and what each user uploaded and approved.', sources: [] };
@@ -180,7 +193,7 @@ export function assistantRoutes({ db, llm, index }) {
     if (id) { filters = { kw: id[0] }; total = count(filters); }
     if (COUNTING.test(wants) && !isNarrow(filters) && /\b(documents|files|records)\b/i.test(wants)) return { answer: `${total} approved documents in all.`, sources: [], total };
     if (!total && COUNTING.test(wants)) return { answer: '0 documents match.', sources: [], total, filters };
-    if (!total && (id || filters.name || filters.usn)) return { answer: 'I could not find a document that matches this and that you are allowed to see.', sources: [], total, filters };
+    if (!total && (id || filters.name || filters.usn)) return { answer: `I could not find a document that matches this and that you are allowed to see.${meaning && ` ${meaning}`}`, sources: [], total, filters };
     let note = '';
     if (!total) { note = 'No document matches the filters exactly. The passages below are only the closest by meaning.\n'; filters = { status: filters.status || 'Approved' }; }
     // "My name is wrong on the grade card" is about grade cards, but a circular answers it: if another type of document

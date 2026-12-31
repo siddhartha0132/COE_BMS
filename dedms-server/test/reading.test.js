@@ -32,7 +32,7 @@ test('a scan is read once: the reading shown before submitting is the one that i
   assert.equal((await s.staff.post('/read', body)).body.text, 'Read earlier');
   assert.equal(JSON.stringify(s.reader.seen).includes('PLANTED'), false);                         // the lists come from Masters
   assert.equal(s.reader.seen[0].types.find((x) => x.code === 'GC').name, 'Grade Card');
-  assert.equal(s.reader.seen[0].departments.length, 8);
+  assert.equal(s.reader.seen[0].departments.length, 9);
   const { id } = (await s.staff.post('/documents', await form(GRADE_CARD, { file: bytes, text: 'Read earlier' }))).body;
   assert.equal((await text(s, id)).text, 'Read earlier');
   assert.equal(s.reader.seen.length, 1);

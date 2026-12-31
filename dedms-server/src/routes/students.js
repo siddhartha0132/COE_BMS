@@ -7,11 +7,10 @@ import { Router } from 'express';
 import express from 'express';
 import { now } from '../db.js';
 import { requirePerm } from '../auth.js';
-import { registered } from '../check.js';
+import { registered, usnParts } from '../check.js';
 import { Invalid, audit, paging, parseCsv } from '../util.js';
 import { limitedTo } from './documents.js';
 
-const USN = /^\d[A-Z]{2}\d{2}[SP]?[A-Z]{2}\d{2,3}$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // Column names people actually use in register exports, mapped to ours.
@@ -73,10 +72,10 @@ export function studentRoutes({ db }) {
       records.forEach((r) => {
         const usn = (r[column.usn] || '').toUpperCase().replace(/[\s-]/g, '');
         const name = (r[column.name] || '').replace(/\s+/g, ' ').trim();
-        const parts = usn.match(/^\d[A-Z]{2}(\d{2})([SP]?)([A-Z]{2})\d{2,3}$/);
-        const dept = departments.get((r[column.dept] || '').toLowerCase()) || (parts && departments.get(parts[3].toLowerCase()));
+        const parts = usnParts(usn);
+        const dept = departments.get((r[column.dept] || '').toLowerCase()) || (parts && departments.get(parts.dept.toLowerCase()));
         let reason = '';
-        if (!USN.test(usn)) reason = `"${r[column.usn] || ''}" is not a valid USN`;
+        if (!parts) reason = `"${r[column.usn] || ''}" is not a valid USN`;
         else if (!name) reason = 'the name is empty';
         else if (!dept) reason = `department "${r[column.dept] || ''}" is not in Masters`;
         const existed = db.get('SELECT dept FROM students WHERE usn = ?', usn);
@@ -85,9 +84,9 @@ export function studentRoutes({ db }) {
 
         // Program and batch may be left out of the file: both can be worked out from the USN.
         const given = column.prog ? programs.get((r[column.prog] || '').toLowerCase()) : undefined;
-        const prog = given || (parts[2] === 'S' ? 'PG' : parts[2] === 'P' ? 'PHD' : 'UG');
+        const prog = given || parts.prog;
         const year = column.batch ? Number.parseInt(r[column.batch], 10) : NaN;
-        const batch = year >= 1950 && year <= 2100 ? year : 2000 + Number(parts[1]);
+        const batch = year >= 1950 && year <= 2100 ? year : parts.batch;
         const mail = column.email ? (r[column.email] || '').toLowerCase() : '';
 
         db.run(`INSERT INTO students (usn, name, email, dept, prog, batch, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -236,6 +236,7 @@ export function seedDefaults(db) {
   [['CS', 'CSE', 'Computer Science & Engineering'], ['IS', 'ISE', 'Information Science & Engineering'],
     ['EC', 'ECE', 'Electronics & Communication Engineering'], ['EE', 'EEE', 'Electrical & Electronics Engineering'],
     ['ME', 'ME', 'Mechanical Engineering'], ['CV', 'CV', 'Civil Engineering'], ['CH', 'CHE', 'Chemical Engineering'], ['BT', 'BT', 'Biotechnology'],
+    ['AI', 'AI', 'Artificial Intelligence & Machine Learning'],
   ].forEach((d) => db.run('INSERT OR IGNORE INTO departments (code, short, name) VALUES (?, ?, ?)', ...d));
 
   [['UG', 'UG', 'Undergraduate (B.E.)', 8], ['PG', 'PG', 'Postgraduate (M.Tech)', 4], ['PHD', 'Ph.D.', 'Doctoral (Ph.D.)', 0],

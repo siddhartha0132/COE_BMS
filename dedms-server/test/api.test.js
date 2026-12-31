@@ -154,7 +154,7 @@ test('each role can do only what it is allowed to', async (t) => {
 
   assert.equal((await viewer.get('/masters')).status, 200);
   assert.equal((await viewer.get('/students')).status, 200);
-  assert.equal((await viewer.post('/masters/departments', { code: 'AI', short: 'AIML', name: 'AI & ML' })).status, 403);
+  assert.equal((await viewer.post('/masters/departments', { code: 'AE', short: 'AE', name: 'Aerospace' })).status, 403);
   assert.equal((await viewer.post('/students/import', 'usn,name,dept\n', { type: 'text/csv' })).status, 403);
   for (const path of ['/users', '/audit', '/settings', '/permissions']) {
     assert.equal((await admin.get(path)).status, 403, path);
@@ -169,20 +169,20 @@ test('masters can be added, edited and switched off, but core fields are fixed',
   assert.equal((await b.post('/auth/open')).status, 200);
 
   const start0 = (await b.get('/masters')).body;
-  assert.equal(start0.departments.length, 8);
+  assert.equal(start0.departments.length, 9);
   assert.deepEqual(start0.metaFields.filter((f) => f.required).map((f) => f.key).sort(), ['dept', 'name', 'title', 'usn']);   // name, USN, branch (and title for circulars)
 
-  const added = await b.post('/masters/departments', { code: 'ai', short: 'AIML', name: 'Artificial Intelligence & ML' });
+  const added = await b.post('/masters/departments', { code: 'ae', short: 'AE', name: 'Aerospace' });
   assert.equal(added.status, 201);
-  assert.ok(added.body.departments.some((d) => d.code === 'AI' && d.active === true));
-  assert.equal((await b.post('/masters/departments', { code: 'AI', short: 'x', name: 'Duplicate' })).status, 409);
+  assert.ok(added.body.departments.some((d) => d.code === 'AE' && d.active === true));
+  assert.equal((await b.post('/masters/departments', { code: 'AE', short: 'x', name: 'Duplicate' })).status, 409);
   assert.equal((await b.post('/masters/departments', { code: 'A I', short: 'x', name: 'Bad code' })).status, 400);
   assert.equal((await b.post('/masters/departments', { code: 'ZZ', short: 'x' })).status, 400);                              // name missing
 
-  const edited = await b.patch('/masters/departments/AI', { name: 'AI and Machine Learning' });
-  assert.equal(edited.body.departments.find((d) => d.code === 'AI').name, 'AI and Machine Learning');
-  const off = await b.patch('/masters/departments/AI', { active: false });
-  assert.equal(off.body.departments.find((d) => d.code === 'AI').active, false);
+  const edited = await b.patch('/masters/departments/AE', { name: 'Aerospace Engineering' });
+  assert.equal(edited.body.departments.find((d) => d.code === 'AE').name, 'Aerospace Engineering');
+  const off = await b.patch('/masters/departments/AE', { active: false });
+  assert.equal(off.body.departments.find((d) => d.code === 'AE').active, false);
 
   const type = await b.post('/masters/doc-types', { code: 'TR', name: 'Transcript', link: 'student', notes: 'Heading says TRANSCRIPT' });
   assert.equal(type.body.docTypes.find((t) => t.code === 'TR').notes, 'Heading says TRANSCRIPT');
@@ -302,12 +302,12 @@ test('the audit log records changes and cannot be altered', async (t) => {
   s.addUser('coe@college.example', 'super');
   const b = s.browser();
   await b.post('/auth/open');
-  await b.post('/masters/departments', { code: 'AI', short: 'AIML', name: 'AI & ML' });
+  await b.post('/masters/departments', { code: 'AE', short: 'AE', name: 'Aerospace' });
 
   const log = await b.get('/audit?action=Master%20change');
   assert.equal(log.body.total, 1);
   assert.equal(log.body.entries[0].actor, 'coe@college.example');
-  assert.match(log.body.entries[0].detail, /Added department "AI & ML"/);
+  assert.match(log.body.entries[0].detail, /Added department "Aerospace"/);
   assert.deepEqual((await b.get('/audit/actions')).body, ['Master change', 'Sign in']);
 
   assert.throws(() => s.db.run("UPDATE audit SET detail = 'tampered'"), /cannot be changed/);

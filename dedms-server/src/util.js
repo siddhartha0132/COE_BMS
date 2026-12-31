@@ -17,6 +17,7 @@ export function readConfig(env = process.env) {
     readerSecret: env.READER_SECRET || '',            // the same value as in dedms-reader
     chatModel: env.CHAT_MODEL || 'qwen3.5:2b',        // both run in Ollama on this machine (OLLAMA_URL)
     embedModel: env.EMBED_MODEL || 'qwen3-embedding:0.6b',
+    trainingFile: './training.md',                    // what the assistant is taught
     portalDir: env.PORTAL_DIR || '../dedms-react/dist',
     tlsCert: env.TLS_CERT || '', tlsKey: env.TLS_KEY || '',
     allowLogMfa: env.ALLOW_LOG_MFA === 'true',        // development only: write sign-in codes to the server log
