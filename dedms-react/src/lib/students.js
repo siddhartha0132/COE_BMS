@@ -11,8 +11,8 @@ export const semestersTotal = (student) => {
 };
 
 /** Semesters the student has completed so far, which is the number of grade cards the file should hold. */
-export const semestersDue = (student) =>
-  (student.batch ? Math.min(semestersTotal(student), Math.max(0, (new Date().getFullYear() - student.batch) * 2)) : 0);
+export const semestersDue = (student, at = new Date()) =>      // one every six months from the August of admission, as in the server's register.js
+  (student.batch ? Math.min(semestersTotal(student), Math.max(0, (at.getFullYear() - student.batch) * 2 + Math.floor((at.getMonth() - 7) / 6))) : 0);
 
 /** Sorts one student's documents: bySem.get(3) -> { GC: doc, MC: doc }, single.PDC -> doc. The newest copy wins. */
 export function sortIntoFile(docs) {

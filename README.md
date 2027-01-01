@@ -20,8 +20,12 @@ documents are encrypted and stored by the backend, and a new installation starts
 ## State
 
 Ready for a supervised trial, not yet for the official record. Everything that one computer with made-up data can show was
-tested. Still to be tried: real scans, the section's own staff, and the college's server and mail. With 1,000,000 documents
-ordinary searches take under a second; the heaviest took 2.4 to 3.5 seconds on a laptop, and the SRS asks for 3.
+tested, also in real time that a sign-in ends after 12 hours. Still to be tried: real scans, the section's own staff, and the
+college's server and mail.
+
+With 1,000,000 made-up documents on a laptop, ordinary searches take under a second and the heaviest, for text inside the scans,
+1.7 seconds. The missing-documents report takes 2.4 seconds, and so does the slowest of 50 searches at the same moment. The SRS
+asks for 3, so measure it again on the college's server.
 
 ## What it does
 
@@ -30,7 +34,8 @@ ordinary searches take under a second; the heaviest took 2.4 to 3.5 seconds on a
 - **Approval:** never one's own upload. A document type can ask for two people.
 - **Versions:** a corrected or revaluation card replaces the older one, which is kept as its history.
 - **Register:** the import shows what will change before it saves, and the last one can be taken back.
-- **Reports:** counts, who has no grade card yet, and documents past the time they are kept.
+- **Reports:** counts, who has no grade card yet, and documents past the time they are kept. A semester counts as missing only
+  once it is over: odd ones from February, even ones from August.
 - **Printing:** every sheet says who printed it and when, with a square that leads back to the document.
 - **Running it:** system status, alerts by email, an encrypted daily backup, an access review, and an emergency account.
 
@@ -122,7 +127,8 @@ and `npm audit` on every push (`.github/workflows/test.yml`).
 
 ## Where it stands against the SRS
 
-Section numbers are those of the *Software Requirement Specification for DEDMS*.
+Of its 57 requirements, 50 are done, 4 partly (storage settings, encryption of the live database, QR codes, the 3 seconds) and 3 not
+(cloud, hybrid, new user roles). Section numbers are those of the *Software Requirement Specification for DEDMS*.
 
 | SRS | What was decided |
 |---|---|
@@ -131,7 +137,8 @@ Section numbers are those of the *Software Requirement Specification for DEDMS*.
 | 4.5, In-browser PDF viewing | The viewer draws the pages, and **Open PDF** shows the original in the browser's own viewer. That needs the *download* permission, because a browser can save what it shows |
 | 7, Secure file transfer (HTTPS) | Where others can reach the server, it starts only with HTTPS |
 | 7, Encrypted storage | The scans and the backup are encrypted. The live database is not: use disk encryption on the server |
-| 11, Barcode and QR code retrieval | Partly: the square on a printout leads to its document. Original papers carry no code. The SRS lists it as a future enhancement |
+| 11, Barcode and QR code retrieval | Partly: the square on a printout leads to its document, with a phone or with a hand-held scanner that types into **Quick find**. Original papers carry no code. The SRS lists it as a future enhancement |
+| 9, Results within 3 seconds with 10 lakh documents | Met on a laptop with made-up data, with little to spare. Not yet measured on the college's server |
 | 5, New user roles | Not built: the SRS marks it "(future)". The three roles of section 3 have permissions that can be changed on the Users page |
 
 The cloud, codes on original papers and new roles are for the Controller of Examinations to decide.

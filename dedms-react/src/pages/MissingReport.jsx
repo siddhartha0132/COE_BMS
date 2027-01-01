@@ -5,7 +5,7 @@ import { Empty } from '../components/ui';
 import { useDB } from '../store/store';
 import { useApi } from '../lib/useApi';
 import { downloadCsv } from '../lib/csv';
-import { deptOf, isOn, typeByCode } from '../lib/lookups';
+import { deptOf, isOn, semesters, typeByCode } from '../lib/lookups';
 import { PER_SEMESTER } from '../lib/students';
 import { num } from '../lib/format';
 
@@ -35,7 +35,7 @@ function Ask({ q, onAsk }) {
       </label>
       {PER_SEMESTER.includes(type) && (
         <label className="inline">Semester
-          <select name="sem" defaultValue={q.sem} required><option value="">Select…</option>{[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n}>{n}</option>)}</select>
+          <select name="sem" defaultValue={q.sem} required><option value="">Select…</option>{semesters().map((n) => <option key={n}>{n}</option>)}</select>
         </label>
       )}
       <label className="inline">Year of admission <input name="batch" type="number" min="1940" max="2100" required defaultValue={q.batch} style={{ width: 92 }} /></label>

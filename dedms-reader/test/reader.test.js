@@ -226,3 +226,8 @@ test('a file that is not a scan, or is damaged, is refused', async () => {
   await assert.rejects(inspect(Buffer.from('hello there')), { status: 415 });
   await assert.rejects(inspect(Buffer.from('%PDF-1.7 broken')), { status: 422 });
 });
+
+test('a USN from before 2000 keeps its century', () => {
+  const { fields } = normalise(answer({ usn: '1BM98CS001', semester: 3 }), context);
+  assert.deepEqual([fields.batch, fields.ay], [1998, '1999-00']);
+});

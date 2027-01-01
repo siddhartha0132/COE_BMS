@@ -66,4 +66,6 @@ export function listOpts(source) {
 export const WIDE = '*';                               // the department of a document for the whole college, as the server expects it
 /** The choices for a list field of a document of this type. `mayWiden`: this person may choose the whole college. */
 export const fieldOpts = (m, type, mayWiden) => [...(m.key === 'dept' && type && type.link === 'wide' && mayWiden ? [[WIDE, 'Whole college']] : []), ...listOpts(m.source)];
+/** As many semesters as the longest program has. */
+export const semesters = () => Array.from({ length: Math.max(8, ...db.programs.map((p) => p.sems)) }, (_, i) => i + 1);
 export const typeOpts = () => db.docTypes.filter(isOn).map((t) => [t.code, t.name]);

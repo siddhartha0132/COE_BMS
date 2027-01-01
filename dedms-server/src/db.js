@@ -19,6 +19,7 @@ export function openDatabase(file) {
 
   const statements = new Map();
   const prepare = (sql) => {
+    if (statements.size >= 500) statements.clear();      // every length of a list of IDs is another statement
     if (!statements.has(sql)) statements.set(sql, raw.prepare(sql));
     return statements.get(sql);
   };

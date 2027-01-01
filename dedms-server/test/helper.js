@@ -21,11 +21,12 @@ const onScan = new Map();                              // the file's bytes -> { 
 const key = (bytes) => Buffer.from(bytes).toString('base64');
 async function startReader(secret) {
   const seen = [];
-  const state = { ok: false };
+  const state = { ok: false, busy: 0 };
   const reader = http.createServer(async (req, res) => {
     const answer = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (secret && req.headers['x-reader-secret'] !== secret) { req.resume(); return answer(401, { error: 'Wrong secret' }); }
     if (req.url === '/health') return state.ok ? answer(200, { ok: true, model: 'built-in OCR' }) : answer(503, { ok: false, message: 'The model is not installed' });
+    if (state.busy > 0) { state.busy -= 1; req.resume(); return answer(429, { error: 'The reading service is busy. Try again in a moment.' }); }
     const sent = await new Request('http://reader.local/', { method: 'POST', headers: req.headers, body: Readable.toWeb(req), duplex: 'half' }).formData();
     seen.push(JSON.parse(sent.get('context')));
     const reading = onScan.get(key(await sent.get('file').arrayBuffer()));

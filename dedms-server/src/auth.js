@@ -117,7 +117,7 @@ export const endAllSessions = (db, userId) => db.run('DELETE FROM sessions WHERE
 
 function readCookie(req, name) {
   const found = String(req.headers.cookie || '').split(';').map((part) => part.trim().split('=')).find(([key]) => key === name);
-  return found ? decodeURIComponent(found.slice(1).join('=')) : '';
+  return found ? found.slice(1).join('=') : '';
 }
 
 /** Runs on every request: works out who is asking, from the session cookie. Sets req.user or leaves it unset. */

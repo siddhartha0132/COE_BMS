@@ -110,7 +110,7 @@ async function bodyOf(req) {
 
 let inside = 0;                    // requests being received, waiting or read
 async function read(req) {
-  if (inside >= AT_ONCE + MAX_WAITING) throw fail(503, 'The reading service is busy. Try again in a moment.');
+  if (inside >= AT_ONCE + MAX_WAITING) throw fail(429, 'The reading service is busy. Try again in a moment.');
   inside += 1;
   try { return await readOne(req); } finally { inside -= 1; }
 }

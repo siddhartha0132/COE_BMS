@@ -4,7 +4,7 @@ import { DocWhat, DocWho, Empty, PageHead, Pager, StatusBadge } from '../compone
 import { useDB } from '../store/store';
 import { useSession } from '../store/session';
 import { useApi } from '../lib/useApi';
-import { deptOf, isOn, progShort, typeByCode } from '../lib/lookups';
+import { deptOf, isOn, progShort, semesters, typeByCode } from '../lib/lookups';
 import { semestersDue } from '../lib/students';
 import { count, dmy, num } from '../lib/format';
 
@@ -138,7 +138,7 @@ export default function Search() {
             <SelectFilter name="dept" label="Department" value={q.dept} options={db.departments.filter(isOn).map((d) => [d.code, `${d.short} · ${d.name}`])} />
             <SelectFilter name="prog" label="Program" value={q.prog} options={db.programs.filter(isOn).map((p) => [p.code, p.name])} />
             <SelectFilter name="batch" label="Batch (year of admission)" value={q.batch} options={facets.batches.map((b) => [b, b])} />
-            <SelectFilter name="sem" label="Semester" value={q.sem} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, 'Semester ' + n])} />
+            <SelectFilter name="sem" label="Semester" value={q.sem} options={semesters().map((n) => [n, 'Semester ' + n])} />
             <SelectFilter name="type" label="Document type" value={q.type} options={db.docTypes.filter(isOn).map((t) => [t.code, t.name])} />
             <SelectFilter name="ay" label="Academic year" value={q.ay} options={facets.years.map((y) => [y, y])} />
             <TextFilter name="from" label="Uploaded from" type="date" value={q.from} />

@@ -72,7 +72,7 @@ export function normalise(answer, context) {
   if (!wide && known(answer.department_code)) put('dept', answer.department_code, 'OCR');
   if (parts) {
     if (!wide && !fields.dept && known(parts[5])) put('dept', parts[5], 'From USN');
-    put('batch', 2000 + Number(parts[3]), 'From USN');
+    put('batch', (parts[3] < '90' ? 2000 : 1900) + Number(parts[3]), 'From USN');
     put('prog', parts[4] === 'S' ? 'PG' : parts[4] === 'P' ? 'PHD' : 'UG', 'From USN');
   }
 

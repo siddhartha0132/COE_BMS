@@ -34,7 +34,8 @@ export default function Layout() {
     const form = e.currentTarget;
     const kw = new FormData(form).get('kw').trim();
     const usn = /^\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{2,3}$/i.test(kw);
-    navigate(usn ? `/student/${kw.toUpperCase()}` : kw ? `/search?kw=${encodeURIComponent(kw)}` : '/search');
+    const copy = kw.match(/\/doc\/DOC-\d+\?check=\w+$/);      // the square of a printed copy, typed by a hand-held scanner
+    navigate(copy ? copy[0] : usn ? `/student/${kw.toUpperCase()}` : kw ? `/search?kw=${encodeURIComponent(kw)}` : '/search');
     form.reset();
   };
 

@@ -20,6 +20,7 @@
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
 import { inspect, renderPage } from '../../../dedms-reader/src/images.js';
 import { requirePerm } from '../auth.js';
 import { crossCheck, registered, retyped } from '../check.js';
@@ -67,7 +68,7 @@ const SORTS = { type: 'd.type', who: 'd.name', dept: 'd.dept', prog: 'd.prog', b
 
 /** The SQL for what was searched for, always within what this person may see. */
 export function searchSql(db, req, query = req.query) {
-  const q = Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v).trim().slice(0, 200)]));
+  const q = Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v).replaceAll('\0', '').trim().slice(0, 200)]));
   const { where, params } = visible(req);
   const add = (sql, ...values) => { where.push(sql); params.push(...values); };
   ['dept', 'prog', 'type', 'ay', 'status'].forEach((k) => { if (q[k]) add(`d.${k} = ?`, q[k]); });
@@ -108,10 +109,10 @@ export function searchSql(db, req, query = req.query) {
   return { sql: `WHERE ${where.join(' AND ')}`, params };
 }
 
-/** Calls the reading service. `patience`: how long it may say nothing at all, in ms. */
 /** Printed on every copy, so that a paper can be matched with the scan on file. */
 const codeOf = (doc) => doc.sha256.slice(0, 16);
 
+/** Calls the reading service. `patience`: how long it may say nothing at all, in ms. */
 export const openReader = ({ readerUrl, readerSecret, patience = 15000 }) => async (path, options) => {
   const headers = readerSecret ? { 'x-reader-secret': readerSecret } : {};
   const alive = (ms) => fetch(`${readerUrl}/health`, { headers, signal: AbortSignal.timeout(ms) });
@@ -140,9 +141,11 @@ export function documentRoutes({ db, files, reader, changed, watch }) {
     const { sql, params } = searchSql(db, req);
     const column = SORTS[req.query.sort] || 'd.id';
     const dir = req.query.dir === 'asc' ? 'ASC' : 'DESC';
+    const order = `ORDER BY ${column} ${dir}${column === 'd.id' ? '' : ', d.id DESC'}`;
     res.json({
       total: db.get(`SELECT COUNT(*) AS n FROM documents d ${sql}`, ...params).n, page, size,
-      documents: select(db, `${sql} ORDER BY ${column} ${dir}${column === 'd.id' ? '' : ', d.id DESC'} LIMIT ? OFFSET ?`, ...params, size, offset),
+      // Which ones first, and only then everything about them. The + keeps SQLite from sorting all it finds by status, which is nearly everything.
+      documents: select(db, `WHERE d.id IN (SELECT d.id FROM documents d ${sql.replace('d.status IN', '+d.status IN')} ${order} LIMIT ? OFFSET ?) ${order}`, ...params, size, offset),
     });
   });
 
@@ -183,7 +186,12 @@ export function documentRoutes({ db, files, reader, changed, watch }) {
     const body = new FormData();
     body.append('file', new Blob([data]), 'scan');
     body.append('context', JSON.stringify({ types: active('doc_types', 'code, name, link, notes'), departments: active('departments', 'code, name') }));
-    const found = await watch.during('reading', () => reader('/read', { method: 'POST', body }));
+    const read = () => watch.during('reading', () => reader('/read', { method: 'POST', body })).catch(async (err) => {
+      if (err.status !== 429) throw err;
+      await setTimeout(2000);                          // its waiting line is full: many people upload at once
+      return read();
+    });
+    const found = await read();
     forget(sha256);
     const reading = { text: String(found.text || '').slice(0, 200000), conf: Number(found.confidence) || 0, fields: Object(found.fields) };
     readings.set(sha256, reading);

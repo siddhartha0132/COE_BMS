@@ -316,3 +316,39 @@ test('whoever opens an address signed out gets there after signing in, but not t
   await signIn();
   await s.until(() => s.at() === '#/dashboard', 'the next person was sent to the last page of the one before');
 });
+
+test('a semester is expected only once it is over, as on the server', async () => {
+  const { semestersDue } = await vite.ssrLoadModule('/src/lib/students.js');
+  assert.deepEqual(['2024-08-15', '2025-01-15', '2025-02-15', '2025-08-15', '2027-01-15', '2027-07-15', '2035-01-15'].map((at) => semestersDue({ prog: 'UG', batch: 2024 }, new Date(at))), [0, 0, 1, 2, 4, 5, 8]);
+});
+
+test('a program of ten semesters can be searched and reported in all of them', async (t) => {
+  const masters = { ...SERVER['/masters'], programs: [{ code: 'BAR', short: 'B.Arch', name: 'Architecture', sems: 10, active: true }] };
+  const s = await open(t, '/search', boss, { '/masters': masters });
+  await s.until(() => s.page.querySelector('#q_sem option[value="10"]'), 'semester 10 cannot be chosen in the search');
+  s.go('/reports?tab=missing');
+  await s.until(() => s.page.querySelectorAll('select[name=sem] option').length === 11, 'semester 10 cannot be chosen in the report');
+});
+
+test('a scanner that types the square of a printed copy into quick find opens its document', async (t) => {
+  const s = await open(t, '/search', viewer);
+  await s.until(() => s.page.querySelector('input[name=kw]'), 'no quick find');
+  s.page.querySelector('.quick input').value = 'https://dedms.example/#/doc/DOC-000001?check=0123456789abcdef';
+  s.page.querySelector('.quick').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await s.until(() => s.at() === '#/doc/DOC-000001?check=0123456789abcdef', 'the document did not open');
+});
+
+test('files can be chosen with the keyboard', async (t) => {
+  const s = await open(t, '/upload', boss);
+  await s.until(() => s.page.querySelector('#filepick'), 'no upload page');
+  for (const id of ['filepick', 'folderpick']) assert.equal(s.page.getElementById(id).hidden, false, id);
+});
+
+test('decades of batches do not overrun the chart: the oldest stand together', async (t) => {
+  const groups = Array.from({ length: 29 }, (_, i) => ({ status: 'Approved', dept: 'CS', prog: 'UG', batch: 1998 + i, type: 'GC', n: 2, pages: 2, sizeKB: 12, conf: 95 }));
+  const s = await open(t, '/dashboard', boss, { '/dashboard': { ...SERVER['/dashboard'], groups } });
+  await s.until(() => s.page.querySelector('.colsx'), 'no chart');
+  const labels = [...s.page.querySelectorAll('.colsx span')].map((x) => x.textContent);
+  assert.deepEqual([labels.length, labels[0], labels[1], labels.at(-1)], [13, 'Earlier', '2015', '2026']);
+  assert.equal(s.page.querySelector('.col-v').textContent, '34');
+});

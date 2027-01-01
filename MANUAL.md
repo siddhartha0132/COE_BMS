@@ -65,8 +65,8 @@ Approved by mistake? Tell the Super Administrator at once. They can archive it.
 
 - One student: type the whole USN in **Quick find** at the top right. The student's file opens and shows what is there and what is missing.
 - Print: open the document and press **Print**. Every print is recorded with your name.
-- Every printed document carries your name, the time, its number and a square. To check a paper that somebody brings: scan the square with a phone on the college network and sign in. The portal says whether the code belongs to the scan. **Then compare the paper with the scan**, because a square can be copied onto another paper.
-- Missing documents: **Reports › Missing documents**. Choose the document, semester, year of admission and department. Then **Print** or **Export CSV** (opens in Excel).
+- Every printed document carries your name, the time, its number and a square. To check a paper that somebody brings: scan the square with a phone on the college network and sign in. The portal says whether the code belongs to the scan. With a hand-held scanner: click into **Quick find**, then scan. **Then compare the paper with the scan**, because a square can be copied onto another paper.
+- Missing documents: **Reports › Missing documents**. Choose the document, semester, year of admission and department. Then **Print** or **Export CSV** (opens in Excel). A semester counts once it is over: odd ones from February, even ones from August.
 
 ## The assistant
 

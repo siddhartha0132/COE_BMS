@@ -84,8 +84,8 @@ A number that cannot work stops the service at the start with a message.
 ```
 
 Errors come back as `{ "error": "..." }` with status 400 (bad request), 401 (wrong `READER_SECRET`), 413 (file too large), 415 (not a
-supported file type), 422 (damaged file, also a picture that is cut off), 502/504 (the model failed or timed out) or 503 (too many files waiting, or Ollama or the
-model is not available). `GET /health` answers 200 when the service can read and 503 when it cannot.
+supported file type), 422 (damaged file, also a picture that is cut off), 502/504 (the model failed or timed out), 503 (Ollama or the model is not
+available) or 429 (too many files waiting; the backend then tries again by itself). `GET /health` answers 200 when the service can read and 503 when it cannot.
 
 ## Choosing a model, and whether to fine-tune
 

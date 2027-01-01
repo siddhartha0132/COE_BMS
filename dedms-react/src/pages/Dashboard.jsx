@@ -15,6 +15,9 @@ function ReaderAlert() {
   return data && !data.ok ? <Alert text={`${data.message}. No scan can be uploaded until it runs.`} /> : null;
 }
 
+/** The newest twelve one by one and the rest together, so that decades of old records do not fill the page. */
+const latest = (newestFirst, earlier) => [...newestFirst.slice(0, 12), ...(newestFirst.length > 12 ? [{ l: 'Earlier', full: earlier, v: newestFirst.slice(12).reduce((a, x) => a + x.v, 0) }] : [])];
+
 export default function Dashboard() {
   const db = useDB();
   const { can } = useSession();
@@ -33,16 +36,13 @@ export default function Dashboard() {
   const wide = inRepo((g) => !g.dept);
   if (wide) byDept.push({ l: 'College-wide', full: 'College-wide documents (circulars)', v: wide });
   byDept.sort((a, b) => b.v - a.v);
-  const byBatch = uniq(groups.filter((g) => g.batch && g.status === 'Approved').map((g) => g.batch)).sort()
-    .map((b) => ({ l: String(b), full: 'Batch admitted in ' + b, v: inRepo((g) => g.batch === b) }));
+  const byBatch = latest(uniq(groups.filter((g) => g.batch && g.status === 'Approved').map((g) => g.batch)).sort().reverse()
+    .map((b) => ({ l: String(b), full: 'Batch admitted in ' + b, v: inRepo((g) => g.batch === b) })), 'Earlier batches').reverse();
   const byType = db.docTypes.map((t) => ({ l: t.name, full: t.name, v: inRepo((g) => g.type === t.code) })).filter((x) => x.v).sort((a, b) => b.v - a.v);
 
-  // The latest years one by one; the rest together, so that decades of old records do not fill the page.
-  const named = data.years.filter((y) => y.ay);
-  const older = named.slice(12).reduce((a, y) => a + y.n, 0);
   const noYear = data.years.filter((y) => !y.ay).reduce((a, y) => a + y.n, 0);
-  const byYear = [...named.slice(0, 12).map((y) => ({ l: y.ay, full: 'Academic year ' + y.ay, v: y.n })),
-    ...(older ? [{ l: 'Earlier', full: 'Earlier academic years', v: older }] : []), ...(noYear ? [{ l: 'No year', full: 'No academic year recorded, such as certificates', v: noYear }] : [])];
+  const byYear = [...latest(data.years.filter((y) => y.ay).map((y) => ({ l: y.ay, full: 'Academic year ' + y.ay, v: y.n })), 'Earlier academic years'),
+    ...(noYear ? [{ l: 'No year', full: 'No academic year recorded, such as certificates', v: noYear }] : [])];
 
   return (
     <>

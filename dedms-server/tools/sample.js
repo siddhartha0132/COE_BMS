@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { audit, readConfig } from '../src/util.js';
 import { now, openDatabase } from '../src/db.js';
 import { openFiles } from '../src/files.js';
+import { halfYears } from '../src/register.js';
 
 const sharp = createRequire(new URL('../../dedms-reader/package.json', import.meta.url))('sharp');
 const MARK = 'Sample';                                 // in documents.xcheck, where real ones say Verified or Accepted by hand
@@ -53,9 +54,8 @@ const picture = (lines, format) => {
 };
 
 function* documents(students, names) {
-  const thisYear = new Date().getFullYear();
   for (const [i, s] of students.entries()) {
-    const due = Math.min(8, (thisYear - s.batch) * 2);
+    const due = Math.min(8, Math.max(0, halfYears() - s.batch * 2));
     const who = [`Name : ${s.name}`, `USN : ${s.usn}`, `Branch : ${names[s.dept]}`];
     const base = { name: s.name, usn: s.usn, dept: s.dept, prog: 'UG', batch: s.batch };
     // Every 40th student has a complete file; the others show an office part-way through its backlog.
@@ -82,6 +82,7 @@ function* documents(students, names) {
         lines: ['SEMESTER RESULT SHEET', `Department : ${names[dept]}`, `Semester : ${sem}  Section : ${section}`, ...group.slice(n, n + 40).map((s) => `${s.usn}  ${s.name}  SGPA ${s.last.sgpa}  ${s.last.failed.length ? 'FAIL' : 'PASS'}`)] };
     }
   }
+  const thisYear = new Date().getFullYear();
   for (let y = thisYear - 4; y <= thisYear; y += 1) {
     for (const [n, [title, ...says]] of TOPICS.entries()) {
       yield { type: 'CIR', title: `${title} ${y} (Sample)`, ay: `${y}-${String(y + 1).slice(2)}`, lines: ['EXAMINATION CIRCULAR', `Ref : SAMPLE/COE/${y}/${n + 1}`, `Subject : ${title}`, ...says, `This applies to the year ${y}.`] };

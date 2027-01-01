@@ -7,7 +7,7 @@
 const MIN_CONFIDENCE = 88;
 
 /** Filed once per semester, so without the semester they cannot be told apart. (The portal has the same list in lib/students.js.) */
-const PER_SEMESTER = ['GC', 'MC'];
+export const PER_SEMESTER = ['GC', 'MC'];
 
 const clean = (s) => String(s || '').toLowerCase().replace(/[^\p{L} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 
@@ -28,7 +28,7 @@ export const USN_IN = /\b\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{2,3}\b/i;
 /** What a USN says by itself: 1BF24AI112 was admitted in 2024 to department AI. An S or P before the department marks PG or Ph.D. Null if it is not a USN. */
 export function usnParts(usn) {
   const m = usn.match(/^\d[A-Z]{2}(\d{2})([SP]?)([A-Z]{2})\d{2,3}$/);
-  return m && { batch: 2000 + Number(m[1]), prog: { S: 'PG', P: 'PHD' }[m[2]] || 'UG', dept: m[3] };
+  return m && { batch: (m[1] < '90' ? 2000 : 1900) + Number(m[1]), prog: { S: 'PG', P: 'PHD' }[m[2]] || 'UG', dept: m[3] };
 }
 
 /** The register entry with this USN, or null. `only` is the department the account is limited to, '' for none: a student

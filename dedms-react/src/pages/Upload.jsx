@@ -432,13 +432,15 @@ export default function Upload() {
                 <h2>Drag and drop files or a whole folder here</h2>
                 <p>PDF, JPG, PNG or TIFF · up to {num(MAX_FILES)} files or 2 GB in one batch</p>
                 <div className="dropzone-acts">
-                  <label className="btn btn-primary" htmlFor="filepick">Browse files</label>
-                  <label className="btn btn-outline" htmlFor="folderpick">Choose a folder</label>
+                  <label className="btn btn-primary">Browse files
+                    <input id="filepick" type="file" multiple className="sr-only" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff"
+                      onChange={(e) => { fromFileList(e.target.files); e.target.value = ''; }} />
+                  </label>
+                  <label className="btn btn-outline">Choose a folder
+                    <input id="folderpick" type="file" multiple className="sr-only" webkitdirectory=""
+                      onChange={(e) => { fromFileList(e.target.files); e.target.value = ''; }} />
+                  </label>
                 </div>
-                <input id="filepick" type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff"
-                  onChange={(e) => { fromFileList(e.target.files); e.target.value = ''; }} />
-                <input id="folderpick" type="file" multiple hidden webkitdirectory=""
-                  onChange={(e) => { fromFileList(e.target.files); e.target.value = ''; }} />
               </div>
               <div className="upmeta">
                 <span>{num(files.length)} of {num(MAX_FILES)} files · {bytes(totalKB)} of 2 GB</span>

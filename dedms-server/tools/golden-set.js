@@ -15,7 +15,7 @@ export function goldenSet(db) {
   const missing = (dept, batch, sem) => db.get(`SELECT COUNT(*) AS n FROM students s WHERE dept = ? AND batch = ? AND NOT EXISTS
     (SELECT 1 FROM documents d WHERE d.usn = s.usn AND d.type = 'GC' AND d.sem = ? AND d.status IN ('Approved', 'Pending'))`, dept, batch, sem).n;
   const year = new Date().getFullYear();
-  const [b3, b4] = [year - 3, year - 4];               // batches that have finished five semesters
+  const [b3, b4] = [year - 4, year - 5];               // batches that have finished five semesters
   const card = db.get("SELECT d.usn, d.name, d.sem, t.text FROM documents d JOIN documents_text t ON t.rowid = d.id WHERE d.type = 'GC' AND d.status = 'Approved' AND d.dept = 'CS' AND d.batch = ? ORDER BY d.id LIMIT 1", b3);
   const sgpa = card.text.match(/SGPA : ([\d.]+)/)[1];
   const all = filed('1');

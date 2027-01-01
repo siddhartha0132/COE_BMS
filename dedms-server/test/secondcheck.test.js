@@ -2,6 +2,8 @@
    typed differently from the scan is not called "Verified". And: the list of missing documents, as a report. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { usnParts } from '../src/check.js';
+import { halfYears } from '../src/register.js';
 import { GRADE_CARD, form, scan, start, withStaff } from './helper.js';
 
 const COMPARE = 'Compare with the scan';
@@ -118,4 +120,34 @@ test('whoever must choose a new password is told the rules before trying', async
   const b = s.browser();
   const { user } = (await b.signIn('new@college.example')).body;
   assert.equal(user.passwordRules, 'At least 10 characters, with an upper-case letter, a lower-case letter, a digit and a symbol');
+});
+
+test('a semester is expected only once it is over: the odd ones by February, the even ones by August', () => {
+  const due = (at) => halfYears(new Date(at)) - 2024 * 2;       // of a student admitted in 2024
+  assert.deepEqual(['2024-08-15', '2025-01-15', '2025-02-15', '2025-07-15', '2025-08-15', '2027-01-15', '2027-07-15', '2027-12-15'].map(due), [0, 0, 1, 1, 2, 4, 5, 6]);
+});
+
+test('a USN of the last century keeps its year, in the register and in a question', async (t) => {
+  assert.deepEqual(['1BM98CS001', '1BM99CS001', '1BM00CS001', '1BM24CS001'].map((usn) => usnParts(usn).batch), [1998, 1999, 2000, 2024]);
+  const s = await withStaff(t);
+  await s.boss.post('/students/import', 'USN,Name,Department\n1BM98CS001,Old Student,CS', { type: 'text/csv' });
+  assert.equal(s.db.get("SELECT batch FROM students WHERE usn = '1BM98CS001'").batch, 1998);
+  const { answer } = (await s.staff.post('/assistant', { messages: [{ role: 'user', content: 'How many students are in the 1998 batch?' }] })).body;
+  assert.match(answer, /^1 student is/);
+});
+
+test('when many upload at once, a scan waits for its turn and is not given back unread', async (t) => {
+  const s = await withStaff(t);
+  const body = await form(GRADE_CARD);
+  s.reader.state.busy = 1;
+  const r = await s.staff.post('/read', body);
+  assert.deepEqual([r.status, r.body.confidence], [200, 95]);
+});
+
+test('a request without a body, with a broken cookie or with a NUL is refused or answered, and is no error of the server', async (t) => {
+  const s = await withStaff(t);
+  assert.equal((await s.browser().post('/auth/login')).status, 400);
+  assert.equal((await s.boss.post('/documents/approve')).status, 400);
+  assert.equal((await fetch(`${s.base}/me`, { headers: { cookie: 'dedms_session=%' } })).status, 401);
+  assert.equal((await s.boss.get('/documents?name=ab%00cd')).status, 200);
 });

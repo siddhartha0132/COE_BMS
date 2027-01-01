@@ -29,6 +29,7 @@ export function createApp({ db, config, files, backup, llm, index, mailer }) {
   const api = express.Router();
   api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   api.use(express.json({ limit: '200kb' }));
+  api.use((req, res, next) => { req.body ??= {}; next(); });      // sent without one
   api.use(requireOwnRequest);
   api.use(loadUser(db));
 

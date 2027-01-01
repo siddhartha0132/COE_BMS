@@ -65,13 +65,13 @@ test('a body without a length is cut off at the limit, before all of it was sent
   assert.equal((await read(url)).status, 200);
 });
 
-test('a full waiting line answers 503, and every place in it is given back', { timeout: 20000 }, async (t) => {
+test('a full waiting line answers 429, and every place in it is given back', { timeout: 20000 }, async (t) => {
   const url = await start(t, { READER_MAX_WAITING: '1' });
   const [a, b] = [await byHand(url), await byHand(url)];                 // two uploads in progress: one to read, one to wait
   await Promise.all([a, b].map((x) => new Promise((ok) => { x.req.write(x.body.subarray(0, 50), ok); })));
   for (let i = 0; i < 10; i += 1) await health(url);                      // answered after them, so the server has seen both
   const full = await read(url);
-  assert.equal(full.status, 503);
+  assert.equal(full.status, 429);
   assert.match((await full.json()).error, /busy/);
   assert.equal((await health(url)).status, 200);
   a.req.end(a.body.subarray(50));
