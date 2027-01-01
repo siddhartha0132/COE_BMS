@@ -18,7 +18,7 @@ function Field({ f }) {
   } else if (f.type === 'textarea') {
     control = <textarea id={id} name={f.key} rows={3} defaultValue={value} required={f.required} placeholder={f.placeholder} />;
   } else {
-    control = <input id={id} name={f.key} type={f.type || 'text'} defaultValue={value} required={f.required} readOnly={f.readonly} placeholder={f.placeholder} />;
+    control = <input id={id} name={f.key} type={f.type || 'text'} defaultValue={value} required={f.required} readOnly={f.readonly} placeholder={f.placeholder} autoComplete={f.autoComplete} />;
   }
   return (
     <div className="fld">
@@ -31,7 +31,7 @@ function Field({ f }) {
 
 /**
  * A dialog with a form, used for every add / edit / confirm step.
- * fields: [{ key, label, type: text|number|select|textarea|check, value, options, required, readonly, placeholder, hint }]
+ * fields: [{ key, label, type: text|number|password|select|textarea|check, value, options, required, readonly, placeholder, hint, autoComplete }]
  * onSubmit(values) may be async, and may return false to keep the dialog open (for example when a code is already taken).
  */
 export default function FormModal({ title, intro, fields = [], submit = 'Save', danger = false, onSubmit, onClose }) {

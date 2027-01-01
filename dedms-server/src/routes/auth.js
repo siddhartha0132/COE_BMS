@@ -110,7 +110,7 @@ export function authRoutes({ db, config, mailer }) {
 
   router.post('/auth/password', requireUser, async (req, res) => {
     const current = text(req.body.current, 'Current password', { max: 200 });
-    const next = typeof req.body.next === 'string' ? req.body.next : '';
+    const next = typeof req.body.next === 'string' ? req.body.next.trim() : '';      // as text() does at sign-in
     if (!(await verifyPassword(current, req.user.password_hash))) throw fail(401, 'The current password is not correct');
     const problem = passwordProblem(next, db.setting('security'));
     if (problem) throw new Invalid(problem);

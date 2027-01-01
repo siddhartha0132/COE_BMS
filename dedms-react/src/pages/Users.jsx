@@ -20,6 +20,7 @@ export default function Users() {
   const [review, setReview] = useState(null);         // the access review, once it is opened
   const [recording, setRecording] = useState(false);
   const [handover, setHandover] = useState(null);     // { email, password }: a temporary password, shown once
+  const [ownPassword, setOwnPassword] = useState(false);
   const [users, setUsers] = useState([]);
   const [perms, setPerms] = useState(null);
 
@@ -66,6 +67,10 @@ export default function Users() {
   const resetPassword = (u) => change(`/users/${u.id}/reset-password`, 'POST', undefined, (answer) => {
     setHandover({ email: u.email, password: answer.temporaryPassword });
   });
+  const changeOwnPassword = ({ current, next, again }) => {
+    if (next !== again) { toast('The two new passwords are not the same.', 'bad'); return false; }
+    return change('/auth/password', 'POST', { current, next }, () => toast('Your password is changed.', 'ok'));
+  };
   const removeUser = (u) => change(`/users/${u.id}`, 'DELETE', undefined, () => toast(`${u.name} was deleted.`));
   const setPerm = (role, [perm, label], allowed) => change(`/permissions/${role}/${perm}`, 'PUT', { allowed }, () => {
     toast(`${ROLE[role]} ${allowed ? 'can now' : 'can no longer'}: ${label.toLowerCase()}.`);
@@ -93,7 +98,9 @@ export default function Users() {
                     <td>
                       <span className="rowacts">
                         <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing({ item: u, isNew: false })}>Edit</button>
-                        <button type="button" className="btn btn-sm btn-light" onClick={() => resetPassword(u)}>Reset password</button>
+                        {u.id === me.id
+                          ? <button type="button" className="btn btn-sm btn-light" onClick={() => setOwnPassword(true)}>Change password</button>
+                          : <button type="button" className="btn btn-sm btn-light" onClick={() => resetPassword(u)}>Reset password</button>}
                         <button type="button" className="btn btn-sm btn-light" disabled={u.id === me.id}
                           title={u.id === me.id ? 'You cannot deactivate your own account' : undefined} onClick={() => (u.active ? askLeaving(u) : toggle(u))}>{u.active ? 'Deactivate' : 'Activate'}</button>
                         <button type="button" className="btn btn-sm btn-outline-danger" disabled={u.id === me.id} onClick={() => setDeleting(u)}>Delete</button>
@@ -176,6 +183,13 @@ export default function Users() {
       {deleting && (
         <FormModal title={`Delete ${deleting.name}?`} intro={`${deleting.email} can no longer sign in. The audit log keeps what this person did. An account that has uploaded or approved documents cannot be deleted, only deactivated.`}
           submit="Delete user" danger onSubmit={() => removeUser(deleting)} onClose={() => setDeleting(null)} />
+      )}
+      {ownPassword && (
+        <FormModal title="Change your password" intro="You stay signed in here. Every other browser that uses your account is signed out."
+          fields={[{ key: 'current', label: 'Current password', type: 'password', required: true, autoComplete: 'current-password' },
+            { key: 'next', label: 'New password', type: 'password', required: true, autoComplete: 'new-password' },
+            { key: 'again', label: 'New password again', type: 'password', required: true, autoComplete: 'new-password' }]}
+          submit="Change password" onSubmit={changeOwnPassword} onClose={() => setOwnPassword(false)} />
       )}
       {handover && (
         <FormModal title="Temporary password" intro={`Pass this on to ${handover.email}. It is shown only now, and must be changed at first sign-in.`}

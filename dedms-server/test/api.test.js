@@ -119,7 +119,7 @@ test('a temporary password must be changed before anything else, and the new one
   assert.equal(weak.status, 400);
   assert.equal((await b.post('/auth/password', { current: PASSWORD, next: 'alllowercase-123' })).status, 400);
   assert.equal((await b.post('/auth/password', { current: 'wrong', next: 'Brand-New-Pass-7' })).status, 401);
-  assert.equal((await b.post('/auth/password', { current: PASSWORD, next: 'Brand-New-Pass-7' })).status, 200);
+  assert.equal((await b.post('/auth/password', { current: PASSWORD, next: ' Brand-New-Pass-7 ' })).status, 200);      // as at sign-in, spaces around it do not count
   for (const p of ['/students', '/masters']) assert.equal((await b.get(p)).status, 200, p);
   assert.equal((await s.browser().signIn('new@college.example', PASSWORD)).status, 401);       // the old one no longer works
   assert.equal((await s.browser().signIn('new@college.example', 'Brand-New-Pass-7')).status, 200);
@@ -267,6 +267,8 @@ test('users are created with a temporary password, and the last Super Administra
   assert.equal((await b.patch(`/users/${id}`, { role: 'admin' })).body.role, 'admin');
   assert.equal((await divya.get('/me')).status, 401);                                             // a role change signs the user out
 
+  assert.equal((await b.post(`/users/${coe}/reset-password`)).status, 403);                       // it would sign you out before you have read the new one
+  assert.equal((await b.get('/me')).status, 200);
   const reset = await b.post(`/users/${id}/reset-password`);
   assert.equal((await s.browser().signIn('divya@college.example', created.body.temporaryPassword)).status, 401);
   assert.equal((await s.browser().signIn('divya@college.example', reset.body.temporaryPassword)).status, 200);

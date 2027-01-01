@@ -352,3 +352,27 @@ test('decades of batches do not overrun the chart: the oldest stand together', a
   assert.deepEqual([labels.length, labels[0], labels[1], labels.at(-1)], [13, 'Earlier', '2015', '2026']);
   assert.equal(s.page.querySelector('.col-v').textContent, '34');
 });
+
+test('on your own account you change your password and stay signed in; only others get a reset', async (t) => {
+  const other = { ...viewer, id: 2, name: 'Ravi Kumar', email: 'ravi@college.example', active: true };
+  const s = await open(t, '/users', boss, { '/users': [{ ...boss, active: true }, other], '/auth/password': { ok: true } });
+  const row = (name) => [...s.page.querySelectorAll('tbody tr')].find((r) => r.textContent.includes(name));
+  const button = (name, label) => [...row(name).querySelectorAll('button')].find((b) => b.textContent === label);
+  await s.until(() => row('Ravi Kumar'), 'no list of users');
+  assert.ok(button('Ravi Kumar', 'Reset password') && !button('Ravi Kumar', 'Change password') && !button('Asha Rao', 'Reset password'));
+  button('Asha Rao', 'Change password').click();
+  await s.until(() => s.page.querySelector('#f_again'), 'no dialog');
+  const send = (next, again) => {
+    for (const [key, value] of Object.entries({ current: 'old one ', next, again })) s.page.querySelector(`#f_${key}`).value = value;
+    s.page.querySelector('.modal form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  };
+  send('New-Password-27', 'New-Password-28');
+  await s.says('not the same');
+  assert.ok(!s.asked.includes('/api/auth/password') && s.page.querySelector('.modal'));
+  await s.until(() => !s.page.querySelector('.modal button.btn-primary').disabled, 'the dialog stays busy');
+  send('New-Password-27', 'New-Password-27');
+  await s.until(() => !s.page.querySelector('.modal'), 'the dialog stays open');
+  assert.ok(s.asked.includes('/api/auth/password') && !s.asked.some((url) => url.includes('reset-password')));
+  assert.equal(s.title(), 'Users and permissions');
+  await s.until(() => !s.page.querySelector('.toast'), 'the message stayed');      // its timer must not outlive the page
+});

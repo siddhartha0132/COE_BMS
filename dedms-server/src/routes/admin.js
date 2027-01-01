@@ -106,6 +106,8 @@ export function adminRoutes({ db, backup, changed, watch, mailer }) {
 
   router.post('/users/:id/reset-password', requirePerm('users'), async (req, res) => {
     const user = userById(req.params.id);
+    // It signs the account out everywhere, so the page with the temporary password would be gone at once.
+    if (user.id === req.user.id) throw fail(403, 'You cannot reset your own password. Use Change password on the Users page.');
     const password = temporaryPassword();
     db.run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', await hashPassword(password), user.id);
     db.run('DELETE FROM login_failures WHERE user_id = ?', user.id);
