@@ -1,12 +1,13 @@
 /* Try the reader on a folder of real scans and, if you have the right answers, measure how often it is correct.
    This is how to choose a model, and how to decide whether fine-tuning is needed at all.
 
-     READER_MODEL=<model> npm run try -- <folder> [answers.csv]
+     READER_MODEL=<model> npm run try -- <folder> [answers.csv]      without a model: the built-in OCR
 
    answers.csv has a header row and these columns: file,type,usn,name,dept,sem
    (file is the file name; type and dept are the codes used in the portal, e.g. GC and CS). */
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { stopOcr } from './ocr.js';
 import { MODEL, readDocument } from './reader.js';
 
 // The portal's standard masters. Edit to match Masters in the portal if they have changed.
@@ -51,8 +52,8 @@ function parseCsv(text) {
 }
 
 const [folder, answersFile] = process.argv.slice(2);
-if (!folder || !MODEL) {
-  console.error('Usage: READER_MODEL=<model> npm run try -- <folder of scans> [answers.csv]');
+if (!folder) {
+  console.error('Usage: npm run try -- <folder of scans> [answers.csv]');
   process.exit(1);
 }
 
@@ -60,7 +61,7 @@ const answers = new Map();
 if (answersFile) parseCsv(await readFile(answersFile, 'utf8')).forEach((row) => answers.set(row.file, row));
 
 const files = (await readdir(folder)).filter((f) => /\.(pdf|jpe?g|png|tiff?)$/i.test(f)).sort();
-console.log(`Model ${MODEL} · ${files.length} file(s) in ${folder}${answersFile ? ` · ${answers.size} answer(s)` : ''}\n`);
+console.log(`Model ${MODEL || 'built-in OCR'} · ${files.length} file(s) in ${folder}${answersFile ? ` · ${answers.size} answer(s)` : ''}\n`);
 
 const right = Object.fromEntries(FIELDS.map((f) => [f, 0]));
 let scored = 0;
@@ -95,3 +96,4 @@ if (scored) {
   FIELDS.forEach((key) => console.log(`  ${key.padEnd(5)} ${((right[key] / scored) * 100).toFixed(1)}% correct`));
   console.log(`  every field correct on ${((allRight / scored) * 100).toFixed(1)}% of documents`);
 }
+await stopOcr();                     // or this would never end

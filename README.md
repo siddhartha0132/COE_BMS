@@ -17,6 +17,23 @@ documents are encrypted and stored by the backend, and a new installation starts
 | [`dedms-reader/`](dedms-reader/) | The reading service: reads each scan on the college's own server, with built-in OCR or a vision model through Ollama, so no scan leaves the campus. The backend also uses its code to draw pages, so its packages must be installed. |
 | [`dedms-ui/`](dedms-ui/) | The first prototype in plain HTML, CSS and JavaScript. Kept for reference; it predates sign-in by email. |
 
+## State
+
+Ready for a supervised trial, not yet for the official record. Everything that one computer with made-up data can show was
+tested. Still to be tried: real scans, the section's own staff, and the college's server and mail. With 1,000,000 documents
+ordinary searches take under a second; the heaviest took 2.4 to 3.5 seconds on a laptop, and the SRS asks for 3.
+
+## What it does
+
+- **Upload:** each scan is read, matched to the student register and filed for approval. One that fails a check goes to a
+  second person, with a reason.
+- **Approval:** never one's own upload. A document type can ask for two people.
+- **Versions:** a corrected or revaluation card replaces the older one, which is kept as its history.
+- **Register:** the import shows what will change before it saves, and the last one can be taken back.
+- **Reports:** counts, who has no grade card yet, and documents past the time they are kept.
+- **Printing:** every sheet says who printed it and when, with a square that leads back to the document.
+- **Running it:** system status, alerts by email, an encrypted daily backup, an access review, and an emergency account.
+
 Staff start with [`MANUAL.md`](MANUAL.md): uploading, approving, finding and printing, in two pages with a Hindi summary.
 
 ## Run it
@@ -48,10 +65,22 @@ npm run dev
 Then open the address it prints and sign in with that email address and the temporary password `setup`
 printed. Super Administrators are also asked for an emailed code. With `ALLOW_LOG_MFA=true` it is printed in the
 backend's terminal; for real use set `SMTP_URL` instead. With neither, they cannot sign in. Import the student register first (Masters › Student register), since
-uploads are checked against it. To try the portal without real records, run `npm run sample -- add 10000` in
-`dedms-server`. To install it on the college server follow [`DEPLOY.md`](DEPLOY.md); [`dedms-server/README.md`](dedms-server/README.md) explains HTTPS, mail,
+uploads are checked against it. To try the portal without real records, see [Test data](#test-data). To install it on the college server follow [`DEPLOY.md`](DEPLOY.md); [`dedms-server/README.md`](dedms-server/README.md) explains HTTPS, mail,
 backup and the encryption key. See [`dedms-react/README.md`](dedms-react/README.md) for the folder
 layout.
+
+## Test data
+
+All of it is made up. The USNs start with `0XX`, which is no college's code. Never put real student records or scans in this
+repository: it is public.
+
+| What | Where |
+|---|---|
+| 10,004 students and 17,087 documents, as CSV | [`dedms-server/sample-data/`](dedms-server/sample-data/) |
+| The same kind of data inside the portal | In `dedms-server`: `npm run sample -- add 10000`, and `npm run sample -- remove` to take it out |
+| 120 test scans: clean, turned, folded, faint, stamped, handwritten, Hindi, Kannada and more | In `dedms-reader`: `npm run cards -- <folder>`, then `npm run try -- <folder> <folder>/answers.csv` to see how many were read correctly |
+
+The scans are made by a program because they take about 50 MB. Each one says "SAMPLE - NOT A REAL DOCUMENT".
 
 ## The assistant
 
@@ -102,7 +131,7 @@ Section numbers are those of the *Software Requirement Specification for DEDMS*.
 | 4.5, In-browser PDF viewing | The viewer draws the pages, and **Open PDF** shows the original in the browser's own viewer. That needs the *download* permission, because a browser can save what it shows |
 | 7, Secure file transfer (HTTPS) | Where others can reach the server, it starts only with HTTPS |
 | 7, Encrypted storage | The scans and the backup are encrypted. The live database is not: use disk encryption on the server |
-| 11, Barcode and QR code retrieval | Not built: the SRS lists it as a future enhancement |
+| 11, Barcode and QR code retrieval | Partly: the square on a printout leads to its document. Original papers carry no code. The SRS lists it as a future enhancement |
 | 5, New user roles | Not built: the SRS marks it "(future)". The three roles of section 3 have permissions that can be changed on the Users page |
 
-The cloud, the barcodes and new roles are for the Controller of Examinations to decide.
+The cloud, codes on original papers and new roles are for the Controller of Examinations to decide.

@@ -96,6 +96,9 @@ npm run try -- /path/to/scans                  # prints what was read from each 
 npm run try -- /path/to/scans answers.csv      # also scores it against the right answers
 ```
 
+Without `READER_MODEL` it tries the built-in OCR. To see it work before you have real scans, `npm run cards -- <folder>` makes
+120 made-up grade cards, spoiled in 24 ways, with their `answers.csv`. They say nothing about how well the college's own cards are read.
+
 `answers.csv` has a header row and the columns `file,type,usn,name,dept,sem`, where `type` and `dept` are
 the portal's codes (for example `GC` and `CS`). The run ends with the share of documents read correctly,
 field by field.
@@ -132,6 +135,7 @@ enough for steps 1 and 2.
 ```bash
 npm test          # rules for cleaning the answer, and the built-in OCR
 npm run stub      # a stand-in for Ollama on port 11999 that answers every scan with the same made-up fields
+npm run cards -- <folder>      # 120 made-up scans, clean and spoiled, to try the reading with
 ```
 
 With the stub running, start the service with `OLLAMA_URL=http://localhost:11999 READER_MODEL=stub-vision READER_SECRET=test`
