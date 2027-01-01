@@ -2,10 +2,12 @@ import { Suspense, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import logo from '../assets/img/bmsce_logo.jpg';
+import FormModal from './FormModal';
 import Icon from './Icon';
 import { useToast } from './Toasts';
 import { Loading } from './ui';
 import { useSession } from '../store/session';
+import { api } from '../lib/api';
 import { NAV, ROLE } from '../lib/lookups';
 import { dtm, initials } from '../lib/format';
 
@@ -28,6 +30,14 @@ export default function Layout() {
   }, [user.name, user.email]);
 
   const leave = () => signOut().catch((err) => toast(`You are still signed in. ${err.message}`, 'bad'));
+
+  const [ownPassword, setOwnPassword] = useState(false);
+  const changeOwnPassword = async ({ current, next, again }) => {
+    if (next !== again) { toast('The two new passwords are not the same.', 'bad'); return false; }
+    try { await api('/auth/password', { method: 'POST', body: { current, next } }); } catch (err) { toast(err.message, 'bad'); return false; }
+    toast('Your password is changed.', 'ok');
+    return true;
+  };
 
   const quickFind = (e) => {
     e.preventDefault();
@@ -57,10 +67,18 @@ export default function Layout() {
           <div className="hdr-user">
             <span className="avatar" aria-hidden="true">{initials(user.name)}</span>
             <span className="hdr-user-txt" title={user.email}><strong>{user.name}</strong><span>{ROLE[role]}</span></span>
+            <button type="button" className="btn btn-sm btn-light" onClick={() => setOwnPassword(true)}>Change password</button>
             <button type="button" className="btn btn-sm btn-outline-danger" onClick={leave}>Sign out</button>
           </div>
         </div>
       </header>
+      {ownPassword && (
+        <FormModal title="Change your password" intro="You stay signed in here. Every other browser that uses your account is signed out."
+          fields={[{ key: 'current', label: 'Current password', type: 'password', required: true, autoComplete: 'current-password' },
+            { key: 'next', label: 'New password', type: 'password', required: true, autoComplete: 'new-password' },
+            { key: 'again', label: 'New password again', type: 'password', required: true, autoComplete: 'new-password' }]}
+          submit="Change password" onSubmit={changeOwnPassword} onClose={() => setOwnPassword(false)} />
+      )}
 
       <nav className="mainnav" aria-label="Main">
         <div className="container mainnav-in">

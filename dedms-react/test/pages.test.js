@@ -353,14 +353,11 @@ test('decades of batches do not overrun the chart: the oldest stand together', a
   assert.equal(s.page.querySelector('.col-v').textContent, '34');
 });
 
-test('on your own account you change your password and stay signed in; only others get a reset', async (t) => {
-  const other = { ...viewer, id: 2, name: 'Ravi Kumar', email: 'ravi@college.example', active: true };
-  const s = await open(t, '/users', boss, { '/users': [{ ...boss, active: true }, other], '/auth/password': { ok: true } });
-  const row = (name) => [...s.page.querySelectorAll('tbody tr')].find((r) => r.textContent.includes(name));
-  const button = (name, label) => [...row(name).querySelectorAll('button')].find((b) => b.textContent === label);
-  await s.until(() => row('Ravi Kumar'), 'no list of users');
-  assert.ok(button('Ravi Kumar', 'Reset password') && !button('Ravi Kumar', 'Change password') && !button('Asha Rao', 'Reset password'));
-  button('Asha Rao', 'Change password').click();
+test('everyone changes their own password at the top of the page and stays signed in', async (t) => {
+  const s = await open(t, '/search', viewer, { '/auth/password': { ok: true } });
+  const button = () => [...s.page.querySelectorAll('.hdr button')].find((b) => b.textContent === 'Change password');
+  await s.until(() => s.title() === 'Search documents' && button(), 'no button at the top');
+  button().click();
   await s.until(() => s.page.querySelector('#f_again'), 'no dialog');
   const send = (next, again) => {
     for (const [key, value] of Object.entries({ current: 'old one ', next, again })) s.page.querySelector(`#f_${key}`).value = value;
@@ -372,7 +369,14 @@ test('on your own account you change your password and stay signed in; only othe
   await s.until(() => !s.page.querySelector('.modal button.btn-primary').disabled, 'the dialog stays busy');
   send('New-Password-27', 'New-Password-27');
   await s.until(() => !s.page.querySelector('.modal'), 'the dialog stays open');
-  assert.ok(s.asked.includes('/api/auth/password') && !s.asked.some((url) => url.includes('reset-password')));
-  assert.equal(s.title(), 'Users and permissions');
+  assert.ok(s.asked.includes('/api/auth/password'));
+  assert.equal(s.title(), 'Search documents');
   await s.until(() => !s.page.querySelector('.toast'), 'the message stayed');      // its timer must not outlive the page
+});
+
+test('a reset is offered for others, never for the own account', async (t) => {
+  const s = await open(t, '/users', boss, { '/users': [{ ...boss, active: true }, { ...viewer, id: 2, name: 'Ravi Kumar', email: 'ravi@college.example', active: true }] });
+  const reset = (name) => [...[...s.page.querySelectorAll('tbody tr')].find((r) => r.textContent.includes(name)).querySelectorAll('button')].find((b) => b.textContent === 'Reset password');
+  await s.says('ravi@college.example');
+  assert.deepEqual([reset('Asha Rao').disabled, reset('Ravi Kumar').disabled], [true, false]);
 });

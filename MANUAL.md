@@ -14,6 +14,7 @@ For the staff of the Examination Section. हिन्दी में सार
 2. If it asks for a code, open your email. The code has 6 digits and works for 10 minutes.
 3. The first time, choose a new password. The rules are written under the box.
 
+To change your password, press **Change password** at the top of any page.
 Forgot the password, or the account is locked? Ask the Super Administrator. Never share your password or code.
 
 ## Put scans into the portal

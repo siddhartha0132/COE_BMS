@@ -386,6 +386,8 @@ td.sharecell{width:160px}
 /* ── Responsive ── */
 @media (max-width:1060px){
   .sysname{display:none}
+  .brand{min-width:0;flex:0 1 auto}
+  .brand img{height:auto;max-width:100%}
   .tiles{grid-template-columns:repeat(2,1fr)}
   .grid2,.docgrid,.upgrid{grid-template-columns:minmax(0,1fr)}
   .filters{grid-template-columns:repeat(2,1fr)}
@@ -394,10 +396,10 @@ td.sharecell{width:160px}
 @media (max-width:640px){
   .tiles,.filters,.formgrid{grid-template-columns:1fr}
   .filters .span2{grid-column:auto}
-  .hdr-user-txt,.quick{display:none}
+  .hdr-user .avatar,.hdr-user-txt,.quick{display:none}
+  .hdr-user{flex-direction:column;align-items:stretch;gap:6px}
   .hdr-in{gap:10px}
-  .brand{min-width:0;flex:0 1 auto}
-  .brand img{height:auto;width:100%;max-width:240px}
+  .brand img{width:100%;max-width:240px}
   .hbar{grid-template-columns:1fr;gap:3px}
   .steps{flex-direction:column}
   .steps li+li{border-left:1px solid var(--line);border-top:0}
