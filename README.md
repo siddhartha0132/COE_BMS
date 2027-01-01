@@ -20,8 +20,8 @@ documents are encrypted and stored by the backend, and a new installation starts
 ## State
 
 Ready for a supervised trial, not yet for the official record. Everything that one computer with made-up data can show was
-tested, also in real time that a sign-in ends after 12 hours. Still to be tried: real scans, the section's own staff, and the
-college's server and mail.
+tested. Still to be tried: real scans, the section's own staff, and the college's server and mail. Versions before 0587bb4 (2 January
+2027) sign out every account that is more than 12 hours old at its first request; do not use them.
 
 With 1,000,000 made-up documents on a laptop, ordinary searches take under a second and the heaviest, for text inside the scans,
 1.7 seconds. The missing-documents report takes 2.4 seconds, and so does the slowest of 50 searches at the same moment. The SRS
