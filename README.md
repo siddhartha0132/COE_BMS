@@ -31,7 +31,7 @@ asks for 3, so measure it again on the college's server.
 
 - **Upload:** each scan is read, matched to the student register and filed for approval. One that fails a check goes to a
   second person, with a reason.
-- **Approval:** never one's own upload. A document type can ask for two people.
+- **Approval:** not one's own upload; only a Super Administrator can, and it is recorded. A document type can ask for two people.
 - **Versions:** a corrected or revaluation card replaces the older one, which is kept as its history.
 - **Register:** the import shows what will change before it saves, and the last one can be taken back.
 - **Reports:** counts, who has no grade card yet, and documents past the time they are kept. A semester counts as missing only
