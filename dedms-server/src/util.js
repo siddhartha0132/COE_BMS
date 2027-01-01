@@ -13,6 +13,7 @@ export function readConfig(env = process.env) {
     openSignIn: env.OPEN_SIGNIN === 'true',           // development only: sign in without a password
     keyFile: env.KEY_FILE || './dedms.key',           // encrypts the scans; keep it out of DATA_DIR and BACKUP_DIR
     backupDir: env.BACKUP_DIR || './backups',
+    backupKeyFile: env.BACKUP_KEY_FILE || './dedms-backup.key',      // encrypts the copies of the database in the backup
     readerUrl: (env.READER_URL || 'http://127.0.0.1:8787').replace(/\/$/, ''),
     readerSecret: env.READER_SECRET || '',            // the same value as in dedms-reader
     chatModel: env.CHAT_MODEL || 'qwen3.5:2b',        // both run in Ollama on this machine (OLLAMA_URL)
@@ -80,7 +81,7 @@ export const logMailer = {
 };
 
 export function smtpMailer({ smtpUrl, mailFrom }) {
-  const transport = nodemailer.createTransport(smtpUrl);
+  const transport = nodemailer.createTransport({ url: smtpUrl, connectionTimeout: 30000, socketTimeout: 30000 });      // by itself it waits up to 10 minutes, and so does whoever signs in
   return {
     async send(message) {
       try { await transport.sendMail({ from: mailFrom, ...message }); } catch (err) {
@@ -111,9 +112,9 @@ export function parseCsv(input) {
     } else cell += ch;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  const filled = rows.filter((r) => r.some((c) => c.trim() !== ''));
+  const filled = rows.map((cells, i) => ({ line: i + 1, cells })).filter((r) => r.cells.some((c) => c.trim() !== ''));
   if (!filled.length) return { head: [], records: [] };
-  const head = filled[0].map((h) => h.trim().toLowerCase());
-  const records = filled.slice(1).map((r, i) => ({ line: i + 2, ...Object.fromEntries(head.map((h, j) => [h, (r[j] ?? '').trim()])) }));
+  const head = filled[0].cells.map((h) => h.trim().toLowerCase());
+  const records = filled.slice(1).map(({ line, cells }) => ({ line, ...Object.fromEntries(head.map((h, j) => [h, (cells[j] ?? '').trim()])) }));
   return { head, records };
 }

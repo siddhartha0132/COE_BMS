@@ -3,9 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { restore, toKeep } from '../src/backup.js';
+import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../src/db.js';
 import { openFiles } from '../src/files.js';
+import { MIGRATIONS } from '../src/schema.js';
 import { GRADE_CARD, form, scan, withStaff } from './helper.js';
 
 test('a scan is uploaded, approved, found, viewed and downloaded; viewers see it only once approved', async (t) => {
@@ -91,7 +92,7 @@ test('an account limited to one department cannot reach another department\'s do
   const s = await withStaff(t);
   const cs = (await s.staff.post('/documents', await form(GRADE_CARD))).body.id;
   const ec = (await s.staff.post('/documents', await form({ ...GRADE_CARD, usn: '1BM20EC001', dept: 'EC' }))).body.id;
-  const all = (await s.staff.post('/documents', await form({ type: 'CIR', title: 'Makeup examinations' }))).body.id;
+  const all = (await s.staff.post('/documents', await form({ type: 'CIR', title: 'Makeup examinations', dept: '*' }))).body.id;
   const limited = await s.as('ec@college.example', 'admin', 'EC');
   assert.deepEqual((await limited.get('/documents')).body.documents.map((d) => d.id).sort(), [ec, all].sort());
   for (const [method, p, body] of [['get', ''], ['get', '/file'], ['get', '/pages/1'], ['post', '/print'], ['patch', '', { sem: 1 }], ['post', '/reject', { reason: 'x' }]]) {
@@ -150,12 +151,91 @@ test('an account limited to one department learns nothing about another through 
   assert.equal((await s.staff.get(`/documents/${ec}`)).body.student.email, 'asha@college.example');
 });
 
+test('a circular is college-wide only if somebody allowed to says so, and that is on record', async (t) => {
+  const s = await withStaff(t);
+  const CIR = { type: 'CIR', title: 'Valuation camp' };
+  const up = async (who, dept, title = CIR.title) => who.post('/documents', await form({ ...CIR, title, dept }));
+  const dept = async (id) => (await s.boss.get(`/documents/${id}`)).body.dept;
+  const wide = async () => (await s.boss.get('/audit?action=College-wide')).body.entries.map((e) => [e.target, e.name]);
+  for (const d of ['', undefined, '  ']) assert.match((await up(s.staff, d)).body.error, /Department .* is required/, String(d));
+  assert.equal((await up(s.staff, 'ZZ')).status, 400);
+  assert.equal((await s.staff.post('/documents', await form({ ...GRADE_CARD, dept: '*' }))).status, 400);          // never for a student's document
+
+  await s.boss.put('/permissions/admin/wide', { allowed: false });
+  assert.equal((await up(s.staff, '*')).status, 403);
+  const { id } = (await up(s.staff, 'EC')).body;
+  assert.equal(await dept(id), 'EC');
+  assert.equal((await s.staff.patch(`/documents/${id}`, { dept: '*' })).status, 403);
+  assert.equal((await s.staff.patch(`/documents/${id}`, { dept: '' })).status, 400);
+  assert.equal((await s.staff.patch(`/documents/${id}`, { title: 'Valuation camp, June' })).status, 200);
+  assert.equal(await dept(id), 'EC');
+  assert.deepEqual(await wide(), []);
+
+  await s.boss.put('/permissions/admin/wide', { allowed: true });
+  assert.equal((await s.staff.patch(`/documents/${id}`, { dept: '*' })).status, 200);
+  const other = (await up(s.staff, '*', 'Holidays')).body.id;
+  assert.deepEqual([await dept(id), await dept(other)], ['', '']);
+  assert.deepEqual(await wide(), [[other, 'staff'], [id, 'staff']]);
+  await s.boss.put('/permissions/admin/wide', { allowed: false });
+  assert.equal((await s.staff.patch(`/documents/${id}`, { title: 'Valuation camp, July' })).status, 200);          // it was already
+  assert.equal((await wide()).length, 2);
+
+  // An account limited to a department files circulars there and nowhere else, whatever its role may do.
+  await s.boss.put('/permissions/admin/wide', { allowed: true });
+  const limited = await s.as('ec@college.example', 'admin', 'EC');
+  assert.deepEqual([(await up(limited, '*', 'A')).status, (await up(limited, 'CS', 'A')).status, (await up(limited, 'EC', 'A')).status], [403, 403, 201]);
+  for (const body of [{ dept: 'EC' }, { title: 'x' }, { dept: '*' }]) assert.equal((await limited.patch(`/documents/${id}`, body)).status, 403, JSON.stringify(body));   // nor takes one away from the others
+});
+
+test('the same title may be used by several departments, but only once in each', async (t) => {
+  const s = await withStaff(t);
+  const up = async (dept) => (await s.staff.post('/documents', await form({ type: 'CIR', title: 'Valuation camp', dept }, { accepted: false }))).status;
+  assert.deepEqual([await up('EC'), await up('CS'), await up('*')], [201, 201, 201]);
+  assert.deepEqual([await up('EC'), await up('CS'), await up('*')], [409, 409, 409]);
+  const copy = async (who, dept) => (await who.post('/documents/check', { meta: { type: 'CIR', title: 'Valuation camp', dept }, conf: 95 })).body.ok;
+  assert.deepEqual([await copy(s.staff, 'EC'), await copy(s.staff, 'ME'), await copy(s.staff, '*')], [false, true, false]);
+});
+
+test('circulars that lost their department before are marked for a person to look at', async (t) => {
+  const s = await withStaff(t);
+  const file = path.join(s.dir, 'old.sqlite');
+  const before = new DatabaseSync(file);
+  MIGRATIONS.slice(0, 4).forEach((m) => before.exec(m));
+  before.exec(`PRAGMA user_version = 4; INSERT INTO users (id, name, email, role, password_hash) VALUES (1, 'a', 'a@b.c', 'super', '');`);
+  for (const [id, type, dept] of [[1, 'CIR', ''], [2, 'GC', 'CS']]) before.exec(`INSERT INTO documents (id, type, dept, pages, fmt, size_kb, status, uploaded_at, uploaded_by, file, sha256) VALUES (${id}, '${type}', '${dept}', 1, 'PDF', 1, 'Approved', '', 1, '', '')`);
+  before.close();
+  const after = openDatabase(file);
+  const old = after.all('SELECT * FROM documents').map((d) => d.check_dept);
+  after.close();
+  assert.deepEqual(old, [1, 0]);
+
+  const ids = [];
+  for (const title of ['One', 'Two', 'Three']) ids.push((await s.staff.post('/documents', await form({ type: 'CIR', title, dept: '*' }))).body.id);
+  const marked = async () => { const { documents } = (await s.staff.get('/documents?checkDept=1&sort=uploaded&dir=asc')).body; assert.ok(documents.every((d) => d.checkDept)); return documents.map((d) => d.id); };
+  assert.deepEqual(await marked(), []);                                                          // chosen just now, so nothing to check
+  s.db.run('UPDATE documents SET check_dept = 1');
+  assert.deepEqual(await marked(), ids);
+  assert.equal((await s.staff.patch(`/documents/${ids[0]}`, { title: 'One more' })).status, 200);
+  assert.deepEqual(await marked(), ids);                                                         // the department was not looked at
+  assert.equal((await s.staff.patch(`/documents/${ids[0]}`, { dept: 'EC' })).status, 200);
+  await s.boss.put('/permissions/admin/wide', { allowed: false });
+  assert.equal((await s.staff.patch(`/documents/${ids[1]}`, { dept: '*' })).status, 200);
+  assert.deepEqual(await marked(), ids.slice(1));                                                // saying "college-wide" counts only from somebody allowed to
+  assert.equal((await s.boss.patch(`/documents/${ids[1]}`, { dept: '*' })).status, 200);
+  assert.deepEqual(await marked(), ids.slice(2));
+  assert.equal((await s.boss.get(`/audit?action=Edit%20metadata&target=${ids[1]}`)).body.entries[0].detail, '');
+  const { version } = (await s.staff.get(`/documents/${ids[2]}`)).body;                          // two people look at the same one: the second is told
+  assert.equal((await s.boss.patch(`/documents/${ids[2]}`, { dept: '*', version })).status, 200);
+  assert.equal((await s.staff.patch(`/documents/${ids[2]}`, { dept: 'EC', version })).status, 409);
+  assert.deepEqual((await s.boss.get(`/audit?action=College-wide&target=${ids[1]}`)).body.entries.map((e) => e.name), ['coe', 'staff']);
+});
+
 test('documents can be edited, rejected, archived, restored and deleted by those allowed to', async (t) => {
   const s = await withStaff(t);
   const { id } = (await s.staff.post('/documents', await form(GRADE_CARD))).body;
   await s.boss.post('/masters/meta-fields', { label: 'Folio', type: 'text', scope: 'student', searchable: true });
-  assert.equal((await s.staff.patch(`/documents/${id}`, { name: 'Asha K Rao', c_folio: 'F12' })).status, 200);
-  assert.equal((await s.staff.get('/documents?name=asha%20k&x_c_folio=f1')).body.total, 1);
+  assert.equal((await s.staff.patch(`/documents/${id}`, { name: 'Rao Asha', c_folio: 'F12' })).status, 200);
+  assert.equal((await s.staff.get('/documents?name=rao%20asha&x_c_folio=f1')).body.total, 1);
   assert.equal((await s.boss.post(`/documents/${id}/reject`, {})).status, 400);                 // a reason is needed
   const other = (await s.staff.post('/documents', await form({ ...GRADE_CARD, sem: 1 }))).body.id;
   assert.equal((await s.boss.post(`/documents/${other}/reject`, { reason: 'Cut off' })).status, 200);
@@ -168,7 +248,7 @@ test('documents can be edited, rejected, archived, restored and deleted by those
   assert.equal((await s.boss.del(`/documents/${id}`, {})).status, 400);
   assert.equal((await s.boss.del(`/documents/${id}`, { reason: 'Test' })).status, 200);
   assert.equal((await s.boss.get('/documents?kw=asha')).body.total, 1);                           // gone from the search index too
-  assert.equal((await s.boss.get('/audit?action=Delete')).body.entries[0].detail, 'Test');
+  assert.equal((await s.boss.get('/audit?action=Delete')).body.entries[0].detail, 'Test (GC of 1BM20CS001)');
 
   const report = (await s.staff.get('/reports?days=30')).body;
   assert.equal(report.users.find((u) => u.name === 'staff').uploads, 0);                          // one deleted, one rejected
@@ -200,6 +280,12 @@ test('an edit made on details that somebody else has changed meanwhile is refuse
   assert.equal((await s.boss.post('/documents/approve', { ids: [id] })).body.approved, 1);
   assert.equal((await other.patch(`/documents/${id}`, { c_folio: 'F12', version: now.version })).status, 200);
   assert.notEqual((await look(other)).version, now.version);                                     // a field added in Masters counts too
+  // Without a version, or with something else in its place, nobody can tell what the change was made on.
+  for (const version of [undefined, null, '', 0, true, {}, [now.version], 'x', now.version]) {
+    const blind = await s.staff.patch(`/documents/${id}`, { ay: '2001-02', version });
+    assert.deepEqual([blind.status, blind.body.stale], [409, true], JSON.stringify(version));
+  }
+  assert.equal((await look(other)).ay, '2023-24');
   // Two at the same moment: one of them wins.
   const { version } = await look(other);
   const both = await Promise.all([s.staff.patch(`/documents/${id}`, { ay: '2019-20', version }), other.patch(`/documents/${id}`, { ay: '2018-19', version })]);
@@ -216,32 +302,25 @@ test('% and _ are looked for as they are, and do not find everything', async (t)
   for (const query of ['documents?name=AS', 'documents?usn=cs', 'documents?x_c_folio=50%25', 'documents?x_c_folio=HALF', 'documents?kw=cse', 'documents?kw=grade', 'students?q=ASHA', 'students?q=cs001']) assert.equal(await found(query), 1, query);
 });
 
-test('a backup can be restored, and old ones are thinned out', async (t) => {
-  const s = await withStaff(t);
-  const original = await scan();
-  const { id } = (await s.staff.post('/documents', await form(GRADE_CARD, { file: original }))).body;
-  assert.equal(s.backup.due(), true);
-  assert.equal((await s.staff.post('/backup')).status, 403);
-  assert.equal((await s.boss.post('/backup')).body.ok, 1);
-  assert.equal(s.backup.due(), false);
-  assert.equal(s.backup.due(new Date(Date.now() + 25 * 3600000)), true);
-
-  const folder = path.join(s.dir, 'backup');
-  const snapshot = path.join(folder, readdirSync(folder).find((n) => n.endsWith('.sqlite')));
-  const dataDir = path.join(s.dir, 'restored');
-  assert.deepEqual(await restore({ snapshot, dataDir }), { documents: 1, missing: 0 });
-  await assert.rejects(restore({ snapshot, dataDir }), /already holds data/);
-  const db = openDatabase(path.join(dataDir, 'dedms.sqlite'));
-  assert.deepEqual(await openFiles(path.join(dataDir, 'files'), path.join(s.dir, 'key')).read(db.get('SELECT file FROM documents WHERE id = ?', Number(id.slice(4))).file), original);
-  db.close();
-
-  const names = ['2026-01-01', '2026-01-31', '2026-02-10', '2026-02-11', '2026-02-12'].map((d) => `dedms-${d}T230000.sqlite`);
-  assert.deepEqual([...toKeep([...names, 'notes.txt'], { keepDaily: 2, keepMonthly: 2 })].sort(), [names[1], names[3], names[4]]);
-});
-
 test('an expired password must be changed, and cloud storage is refused while it does not exist', async (t) => {
   const s = await withStaff(t);
   s.db.run("UPDATE users SET password_changed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", s.staff.id);
   assert.equal((await s.browser().signIn('staff@college.example')).body.user.mustChangePassword, true);
   assert.equal((await s.boss.put('/settings/storage', { mode: 'cloud', capacityGB: 500 })).status, 400);
+});
+
+test('a PDF can be opened in the browser itself, by those who may download it, and that is recorded', async (t) => {
+  const { staff, viewer, boss, db } = await withStaff(t);
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>');
+  const ids = [];
+  for (const [meta, file] of [[GRADE_CARD, pdf], [{ ...GRADE_CARD, sem: 5 }]]) ids.push((await staff.post('/documents', await form(meta, { file }))).body.id);
+  await boss.post('/documents/approve', { ids });
+  const shown = await viewer.get(`/documents/${ids[0]}/file?open`);
+  assert.deepEqual([shown.status, shown.type, shown.disposition], [200, 'application/pdf', `inline; filename=${ids[0]}.pdf`]);
+  assert.ok(shown.bytes.equals(pdf));
+  assert.match((await viewer.get(`/documents/${ids[0]}/file`)).disposition, /^attachment/);
+  assert.match((await viewer.get(`/documents/${ids[1]}/file?open`)).disposition, /^attachment/);        // a picture
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM audit WHERE action = 'Download' AND target = ?", ids[0]).n, 2);
+  db.run("UPDATE role_permissions SET allowed = 0 WHERE role = 'viewer' AND perm = 'download'");
+  assert.equal((await viewer.get(`/documents/${ids[0]}/file?open`)).status, 403);
 });

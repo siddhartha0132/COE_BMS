@@ -52,13 +52,14 @@ export default function FormModal({ title, intro, fields = [], submit = 'Save', 
   const handleSubmit = async (e) => {
     e.preventDefault();
     const values = {};
-    Array.from(e.currentTarget.elements).forEach((el) => {
-      if (!el.name) return;
+    const inputs = Array.from(e.currentTarget.elements).filter((el) => el.name);
+    const blank = inputs.find((el) => el.required && !el.value.trim());       // only spaces: for the browser that is something
+    if (blank) { blank.value = ''; blank.reportValidity(); return; }
+    inputs.forEach((el) => {
       values[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
     });
     setBusy(true);
-    const done = await onSubmit(values);
-    setBusy(false);
+    const done = await Promise.resolve(onSubmit(values)).finally(() => setBusy(false));
     if (done !== false) onClose();
   };
 

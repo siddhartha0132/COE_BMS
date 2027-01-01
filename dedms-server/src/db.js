@@ -6,6 +6,9 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { MIGRATIONS, seedDefaults } from './schema.js';
 
+/** SQLITE_CORRUPT and SQLITE_NOTADB */
+export const isDamaged = (err) => [11, 26].includes(err.errcode);
+
 export const now = () => new Date().toISOString();
 
 /** Opens (and if needed creates and upgrades) the database. Pass ':memory:' for a throwaway one in tests. */
@@ -46,6 +49,10 @@ export function openDatabase(file) {
   };
 
   const applied = db.get('PRAGMA user_version').user_version;
+  if (applied > MIGRATIONS.length) {
+    db.close();
+    throw Object.assign(new Error(`The database ${path.resolve(file)} belongs to a newer version of DEDMS. Start that version again, or move the data folder away and restore the backup made before the update.`), { newer: true });
+  }
   for (let v = applied; v < MIGRATIONS.length; v += 1) {
     db.tx(() => { raw.exec(MIGRATIONS[v]); raw.exec(`PRAGMA user_version = ${v + 1}`); });
   }

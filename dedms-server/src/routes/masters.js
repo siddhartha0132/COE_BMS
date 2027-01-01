@@ -4,7 +4,7 @@
      PATCH /api/masters/:kind/:id     change one, or switch it on or off
    Nothing is ever deleted: documents already filed keep pointing at their department and type. */
 import { Router } from 'express';
-import { requirePerm, requireUser } from '../auth.js';
+import { requirePerm, requireReady } from '../auth.js';
 import { Invalid, audit, choice, code, flag, optionalText, text, whole } from '../util.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -28,6 +28,7 @@ const KINDS = {
     read: (b, isNew) => ({
       ...(isNew && { code: code(b.code, 'Code') }), name: text(b.name, 'Document type'),
       link: choice(b.link, 'Belongs to', ['student', 'group', 'wide']), notes: optionalText(b.notes, 'Recognition notes', 400),
+      two_people: flag(b.twoPeople ?? b.two_people ?? false), keep_years: whole(b.keepYears ?? b.keep_years ?? 0, 'Years kept', { max: 100 }),
     }),
   },
   'meta-fields': {
@@ -49,7 +50,7 @@ export function allMasters(db) {
   return {
     departments: db.all('SELECT * FROM departments ORDER BY name').map((r) => bool(r, ['active'])),
     programs: db.all('SELECT * FROM programs ORDER BY sems DESC, name').map((r) => bool(r, ['active'])),
-    docTypes: db.all('SELECT * FROM doc_types ORDER BY name').map((r) => bool(r, ['active'])),
+    docTypes: db.all('SELECT * FROM doc_types ORDER BY name').map(({ two_people: two, keep_years: keepYears, ...r }) => ({ ...bool(r, ['active']), twoPeople: two === 1, keepYears })),
     metaFields: db.all('SELECT * FROM meta_fields ORDER BY position, label').map((r) => bool(r, ['active', 'required', 'searchable', 'core'])),
   };
 }
@@ -58,7 +59,7 @@ export function mastersRoutes({ db }) {
   const router = Router();
   const kindOf = (req) => KINDS[req.params.kind] || (() => { throw fail(404, 'Not found'); })();
 
-  router.get('/masters', requireUser, (req, res) => res.json(allMasters(db)));
+  router.get('/masters', requireReady, (req, res) => res.json(allMasters(db)));
 
   router.post('/masters/:kind', requirePerm('masters'), (req, res) => {
     const kind = kindOf(req);

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon';
 import Chat from '../components/Chat';
 import FormModal from '../components/FormModal';
@@ -10,8 +10,8 @@ import { useSession } from '../store/session';
 import { api } from '../lib/api';
 import { useApi } from '../lib/useApi';
 import { printPages } from '../lib/printPages';
-import { ROLE, applies, deptOf, getv, listOpts, progOf, typeOf } from '../lib/lookups';
-import { bytes, count, dtm } from '../lib/format';
+import { MARKED, ROLE, WIDE, applies, deptOf, fieldOpts, getv, progOf, typeOf } from '../lib/lookups';
+import { bytes, count, dmy, dtm } from '../lib/format';
 
 export default function DocumentView() {
   const { id } = useParams();
@@ -20,9 +20,10 @@ export default function DocumentView() {
 
 function Viewer({ id }) {
   const db = useDB();
-  const { can, refresh } = useSession();
+  const { can, limited, refresh } = useSession();
   const toast = useToast();
   const navigate = useNavigate();
+  const check = useSearchParams()[0].get('check');     // from the square on a printed copy
   const [view, setView] = useState({ zoom: 1, rot: 0, page: 1 });
   const [ratio, setRatio] = useState(1.414);           // height by width of the page shown
   const [broken, setBroken] = useState(false);
@@ -30,7 +31,8 @@ function Viewer({ id }) {
   const [find, setFind] = useState('');
   const [modal, setModal] = useState(null);
   const [printing, setPrinting] = useState(false);
-  const { data: doc, error, reload } = useApi('/documents/' + encodeURIComponent(id));
+  const at = '/documents/' + encodeURIComponent(id);
+  const { data: doc, error, reload } = useApi(at);
 
   if (!doc) {
     return error ? (
@@ -47,6 +49,8 @@ function Viewer({ id }) {
   const isStudentDoc = type.link === 'student';
   const metaFields = db.metaFields.filter((m) => m.active && applies(m, type));
 
+  const barred = doc.xcheck === MARKED[1] && !can('override');
+
   /* ── viewer controls ── */
   const zoomBy = (d) => setView((v) => ({ ...v, zoom: Math.max(0.5, Math.min(2.5, +(v.zoom + d).toFixed(2))) }));
   const pageBy = (d) => { setBroken(false); setView((v) => ({ ...v, page: Math.max(1, Math.min(doc.pages, v.page + d)) })); };
@@ -58,7 +62,7 @@ function Viewer({ id }) {
   /* ── actions ── */
   /** Sends one change and shows the document as it now stands. Answers false if the server refused. */
   const act = async (path, method, body, message, tone) => {
-    try { await api(`/documents/${id}${path}`, { method, body }); } catch (err) { toast(err.message, 'bad'); if (err.stale) reload(); return false; }
+    try { await api(at + path, { method, body }); } catch (err) { toast(err.message, 'bad'); if (err.stale) reload(); return false; }
     toast(message, tone);
     if (method !== 'DELETE') reload();
     refresh().catch(() => {});
@@ -66,12 +70,13 @@ function Viewer({ id }) {
   };
   const print = async () => {
     setPrinting(true);
-    try { await api(`/documents/${id}/print`, { method: 'POST' }); await printPages(id, doc.pages); reload(); } catch (err) { toast(err.message, 'bad'); }
+    try { await printPages(await api(`${at}/print`, { method: 'POST' }), doc.pages); reload(); } catch (err) { toast(err.message, 'bad'); }
     setPrinting(false);
   };
   const approve = async () => {
-    try { await api('/documents/approve', { method: 'POST', body: { ids: [id] } }); } catch (err) { toast(err.message, 'bad'); return; }
-    toast(`${id} approved. It is now visible in search.`, 'ok');
+    let r;
+    try { r = await api('/documents/approve', { method: 'POST', body: { ids: [id] } }); } catch (err) { toast(err.message, 'bad'); return; }
+    toast(r.checked ? `Your check of ${id} is recorded. Now a second person has to approve it.` : `${id} approved. It is now visible in search.`, 'ok');
     reload(); refresh().catch(() => {});
   };
   const restore = () => act('/restore', 'POST', undefined, `${id} restored.`, 'ok');
@@ -85,8 +90,9 @@ function Viewer({ id }) {
     title: 'Edit metadata · ' + id, submit: 'Save changes',
     fields: [...metaFields.map((m) => {
       const f = { key: m.key, label: m.label, value: getv(doc, m), required: m.required };
-      if (m.type === 'list') { f.type = 'select'; f.options = [['', 'Select…'], ...listOpts(m.source)]; }
+      if (m.type === 'list') { f.type = 'select'; f.options = [['', 'Select…'], ...fieldOpts(m, type, (can('wide') && !limited) || !doc.dept)]; }
       else if (m.type !== 'text') f.type = m.type;
+      if (m.key === 'dept' && !doc.dept) f.value = doc.checkDept && can('wide') ? '' : WIDE;      // whoever may decide it has to choose
       return f;
     }), ...(can('override') ? [{ key: 'override', label: 'Reason, if the cross-check fails', type: 'textarea', hint: 'Needed only to save details that do not match the register. It is kept in the audit log.' }] : [])],
     onSubmit: (v) => act('', 'PATCH', { ...v, version: doc.version }, `Metadata saved for ${id}.`, 'ok'),
@@ -141,7 +147,7 @@ function Viewer({ id }) {
   } else {
     const show = (m) => {
       const v = getv(doc, m);
-      if (m.key === 'dept') return (deptOf(v) || {}).name;
+      if (m.key === 'dept') return v ? (deptOf(v) || {}).name : 'Whole college';
       if (m.key === 'prog') return (progOf(v) || {}).name;
       if (m.key === 'usn' && v) return <span className="mono">{v}</span>;
       return v;
@@ -155,8 +161,8 @@ function Viewer({ id }) {
             <dt key={m.key + 't'}>{m.label}</dt>,
             <dd key={m.key + 'd'}>{show(m) || <span className="muted">–</span>}</dd>,
           ])}
-          {isStudentDoc && doc.usn && <><dt>Student email</dt><dd>{doc.student ? doc.student.email || '–' : 'Not in the register'}<br /><Link to={'/student/' + doc.usn}>Open student file</Link></dd></>}
-          {doc.xcheck && <><dt>Cross-check</dt><dd>{doc.xcheck}</dd></>}
+          {isStudentDoc && doc.usn && <><dt>Student email</dt><dd>{doc.student ? doc.student.email || '–' : 'Not in the register'}<br /><Link to={'/student/' + encodeURIComponent(doc.usn)}>Open student file</Link></dd></>}
+          {doc.xcheck && <><dt>Cross-check</dt><dd>{doc.xcheck === 'Verified' ? 'Matches the student register' : doc.xcheck}</dd></>}
           <dt>File</dt><dd>{doc.fmt} · {count(doc.pages, 'page')} · {bytes(doc.sizeKB)}</dd>
           <dt>OCR confidence</dt><dd>{doc.conf ? doc.conf + '%' : '–'}</dd>
           <dt>Uploaded</dt><dd>{doc.by}<br /><span className="muted">{dtm(doc.uploaded)}</span></dd>
@@ -164,8 +170,21 @@ function Viewer({ id }) {
             <><dt>Approved</dt><dd>{doc.approvedBy}<br /><span className="muted">{dtm(doc.approvedAt)}</span></dd></>
           )}
         </dl>
+        {doc.versions.length > 1 && (
+          <>
+            <h3 style={{ marginTop: 16 }}>Versions</h3>
+            <ul className="actlist">
+              {doc.versions.map((v) => (
+                <li key={v.id}>
+                  <strong>{v.id === doc.id ? v.id : <Link to={'/doc/' + v.id}>{v.id}</Link>}{v.current ? ' · current' : v.status === 'Pending' ? ' · waiting for approval' : ''}{v.id === doc.id && ' · shown here'}</strong>
+                  <span>{dmy(v.uploaded)}{v.reason && ` · ${v.reason}`}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <div className="side-acts">
-          {can('editmeta') && <button type="button" className="btn btn-sm btn-light" onClick={openEdit}>Edit metadata</button>}
+          {can('editmeta') && !doc.replacedBy && <button type="button" className="btn btn-sm btn-light" onClick={openEdit}>Edit metadata</button>}
           {can('delete') && doc.status === 'Approved' && <button type="button" className="btn btn-sm btn-light" onClick={openArchive}><Icon name="archive" />Archive</button>}
           {can('delete') && <button type="button" className="btn btn-sm btn-outline-danger" onClick={openDelete}>Delete</button>}
         </div>
@@ -182,19 +201,40 @@ function Viewer({ id }) {
         crumb={<><Link to="/search">Search</Link> › {doc.id}</>}
       />
 
+      {check && (check === doc.code ? (
+        <div className="banner banner-ok"><span><Icon name="check" /> <strong>The code on the paper belongs to this scan.</strong> Now compare the paper with the scan: a code can be copied onto another paper.</span></div>
+      ) : (
+        <div className="banner banner-bad"><span><Icon name="alert" /> <strong>The code on the paper does not belong to this scan.</strong> Do not accept the paper. Ask whoever brought it where it was printed.</span></div>
+      ))}
       {doc.status === 'Pending' && can('approve') && (
         <div className="banner banner-warn">
-          <span><Icon name="clock" /> Awaiting approval. Uploaded by {doc.by} on {dtm(doc.uploaded)}.</span>
+          <span><Icon name="clock" /> Awaiting approval. Uploaded by {doc.by} on {dtm(doc.uploaded)}.
+            {MARKED.includes(doc.xcheck) && <><br /><strong>{doc.xcheck}.</strong> {doc.check}</>}
+            {doc.replaces && <><br />When approved, it replaces <Link to={'/doc/' + doc.replaces}>{doc.replaces}</Link>: {doc.replaceReason}. Compare both.</>}
+            {type.twoPeople && <><br />{doc.checkedBy ? `Checked by ${doc.checkedBy}. Another person has to approve it.` : 'Two people have to approve this type of document. You would be the first.'}</>}
+            {barred && <><br />Only a Super Administrator, or somebody who may accept failed checks, can approve it. You can still reject it.</>}</span>
           <span className="banner-acts">
-            <button type="button" className="btn btn-sm btn-primary" onClick={approve}><Icon name="check" />Approve</button>
+            <button type="button" className="btn btn-sm btn-primary" disabled={barred} onClick={approve}><Icon name="check" />{type.twoPeople && !doc.checkedBy ? 'Checked, pass on' : 'Approve'}</button>
             <button type="button" className="btn btn-sm btn-outline-danger" onClick={openReject}>Reject</button>
           </span>
+        </div>
+      )}
+      {doc.checkDept && can('editmeta') && !limited && (
+        <div className="banner banner-warn">
+          <span><Icon name="alert" /> Filed without its department, so every department can see it. Compare it with the scan, then choose its department{can('wide') && ' or the whole college'}.</span>
+          <span className="banner-acts"><button type="button" className="btn btn-sm btn-light" onClick={openEdit}>Choose</button></span>
         </div>
       )}
       {doc.status === 'Rejected' && (
         <div className="banner banner-bad"><span><Icon name="alert" /> Rejected: {doc.rejectReason}</span></div>
       )}
-      {doc.status === 'Archived' && (
+      {doc.replacedBy && (
+        <div className="banner banner-warn">
+          <span><Icon name="clock" /> <strong>This is an older version.</strong> It was replaced by {doc.replacedBy}.</span>
+          <span className="banner-acts"><Link className="btn btn-sm btn-primary" to={'/doc/' + doc.replacedBy}>Open the newer one</Link></span>
+        </div>
+      )}
+      {doc.status === 'Archived' && !doc.replacedBy && (
         <div className="banner banner-warn">
           <span><Icon name="archive" /> Archived. Hidden from search for everyone except Super Administrators.</span>
           <span className="banner-acts"><button type="button" className="btn btn-sm btn-light" onClick={restore}>Restore</button></span>
@@ -216,14 +256,15 @@ function Viewer({ id }) {
             <span className="grow" />
             <button type="button" className="btn btn-sm btn-light" onClick={print} disabled={!can('print') || printing}
               title={can('print') ? undefined : 'Printing is not enabled for your role'}><Icon name="print" />{printing ? 'Preparing…' : 'Print'}</button>
+            {can('download') && doc.fmt === 'PDF' && <a className="btn btn-sm btn-light" href={`/api${at}/file?open`} target="_blank" rel="noreferrer" title="Open the original in the browser's own PDF viewer, in a new tab">Open PDF</a>}
             {can('download')
-              ? <a className="btn btn-sm btn-primary" href={`/api/documents/${id}/file`} download><Icon name="download" />Download</a>
+              ? <a className="btn btn-sm btn-primary" href={`/api${at}/file`} download><Icon name="download" />Download</a>
               : <button type="button" className="btn btn-sm btn-primary" disabled title="Downloading is not enabled for your role"><Icon name="download" />Download</button>}
           </div>
-          <div className="vstage">
+          <div className="vstage" tabIndex={0} role="region" aria-label="Page of the document">
             {broken ? <Empty title="This page could not be opened" /> : (
               <div className="pgwrap" style={{ width: sideways ? h : w, height: sideways ? w : h }}>
-                <img className="pg" src={`/api/documents/${id}/pages/${view.page}`} alt={`Page ${view.page} of ${id}`} style={{ width: w, height: h, transform: `translate(-50%,-50%) rotate(${view.rot}deg)` }}
+                <img className="pg" src={`/api${at}/pages/${view.page}`} alt={`Page ${view.page} of ${id}`} style={{ width: w, height: h, transform: `translate(-50%,-50%) rotate(${view.rot}deg)` }}
                   onLoad={(e) => setRatio(e.target.naturalHeight / e.target.naturalWidth)} onError={() => setBroken(true)} />
               </div>
             )}

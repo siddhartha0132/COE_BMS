@@ -17,7 +17,7 @@ const file = path.join(config.dataDir, 'dedms.sqlite');
 const db = openDatabase(file);
 console.log(`Database ready: ${path.resolve(file)}`);
 
-const existing = db.get("SELECT email FROM users WHERE role = 'super' AND active = 1 ORDER BY id LIMIT 1");
+const existing = db.get("SELECT email FROM users WHERE role = 'super' AND active = 1 AND until IS NULL ORDER BY id LIMIT 1");
 if (existing) {
   console.log(`A Super Administrator already exists (${existing.email}). Nothing to do.`);
 } else {

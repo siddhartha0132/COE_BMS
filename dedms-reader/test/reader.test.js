@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { normalise, readDocument, tidyUsn } from '../src/reader.js';
+import { agreed, normalise, readDocument, tidyUsn } from '../src/reader.js';
 import { answerFromText, recognise, stopOcr } from '../src/ocr.js';
-import { inspect, kindOf } from '../src/images.js';
+import { inspect, kindOf, renderPage } from '../src/images.js';
 import { CARD, pdf } from './pdf.js';
 
 const context = {
@@ -11,6 +11,24 @@ const context = {
   departments: [{ code: 'CS', name: 'Computer Science & Engineering' }, { code: 'EC', name: 'Electronics & Communication Engineering' }],
 };
 const answer = (over) => ({ document_type: 'GC', student_name: 'Asha Rao', usn: '1BM20CS001', department_code: 'CS', semester: 6, academic_year: '', title: '', legibility: 95, ...over });
+
+test('a picture that is cut off is refused, and still shown as far as it goes', async () => {
+  const page = sharp({ create: { width: 800, height: 1100, channels: 3, background: '#fff', noise: { type: 'gaussian', mean: 200, sigma: 20 } } });
+  for (const format of ['jpeg', 'png']) {
+    const whole = await page.clone().toFormat(format).toBuffer();
+    assert.equal((await inspect(whole)).pages, 1);
+    const cut = whole.subarray(0, whole.length * 0.6);
+    await assert.rejects(inspect(cut), { status: 422 }, format);
+    await assert.rejects(readDocument(cut, context), { status: 422 }, format);
+    assert.ok((await renderPage(cut, 1, 400)).length > 1000);
+  }
+});
+
+test('a model that doubts itself is believed when the OCR found the same', () => {
+  const model = normalise(answer({ legibility: 60 }), context);
+  assert.equal(agreed(model, normalise(answer({ student_name: 'ASHA RAO', legibility: 92 }), context)).confidence, 92);
+  for (const other of [{ student_name: 'Asha Rad' }, { usn: '1BM20CS007' }, { semester: 5 }]) assert.equal(agreed(model, normalise(answer(other), context)).confidence, 60);
+});
 
 test('a clean USN is kept as it is', () => {
   assert.deepEqual(tidyUsn('1bm20cs001'), { usn: '1BM20CS001', valid: true, repaired: false });
@@ -90,7 +108,7 @@ test('a scan with a repaired USN, or without a name, stays under the level that 
 
 test('characters read twice, and department letters read as digits, do not lose the USN', () => {
   const usn = (seen) => { const r = read(`GRADE CARD\nName: Asha Rao\nUSN : ${seen}\nSemester : 3`, 92); return [r.fields.usn, r.confidence]; };
-  assert.deepEqual(usn('1IBM24CS165'), ['1BM24CS165', 80]);
+  assert.deepEqual(usn('1IBM24CS165'), ['1BM24CS165', 92]);
   assert.deepEqual(usn('1BM24ECO011'), ['1BM24EC011', 80]);
   assert.deepEqual(usn('1IBM24ECo011'), ['1BM24EC011', 80]);
   assert.deepEqual(usn('1BM241S042'), ['1BM24IS042', 92]);
@@ -115,6 +133,38 @@ test('a circular gets its subject as title', () => {
   assert.equal(r.fields.title, 'Schedule for makeup examinations');
 });
 
+test('the department of a circular is left for a person: a name printed on it need not be whose it is', () => {
+  for (const text of ['Department : ECE\nThe student 1BM20CS001 shall appear', 'To all students of Computer Science and Engineering']) {
+    const { fields, sources } = read(`EXAMINATION CIRCULAR\nSubject: Notice\n${text}`);
+    assert.deepEqual([fields.type, fields.dept, sources.dept], ['CIR', undefined, undefined], text);
+  }
+});
+
+test('a page of noise is not read at all, and the pages around it are', { timeout: 60000 }, async (t) => {
+  t.after(stopOcr);
+  const [width, height] = [1240, 1754];
+  const noise = (on) => sharp(Buffer.from(Uint8Array.from({ length: width * height }, on)), { raw: { width, height, channels: 1 } }).jpeg().toBuffer();
+  const word = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300"><rect width="100%" height="100%" fill="#fff"/><text x="60" y="150" font-family="Arial" font-size="48">Timetable</text></svg>')).jpeg().toBuffer();
+  await recognise([word]);                             // starts the OCR
+  const from = Date.now();
+  const { text, confidence } = await recognise([await noise(() => Math.random() * 256), word, await noise(() => (Math.random() < 0.5 ? 0 : 255))]);
+  assert.deepEqual([text.split('\f').map((p) => p.trim()), confidence], [['', 'Timetable', ''], 0]);      // 0: a person must look
+  assert.ok(Date.now() - from < 20000, `took ${Date.now() - from} ms`);       // searched for letters, such a page takes over a minute
+});
+
+test('a long file is given up as a whole before the backend stops waiting for it, and keeps what was read', { timeout: 60000 }, async (t) => {
+  t.after(stopOcr);
+  const page = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1754"><rect width="100%" height="100%" fill="#fff"/><g font-family="Arial" font-size="30">${Array.from({ length: 24 }, (_, i) => `<text x="60" y="${100 + i * 60}">Row ${i} Asha Rao 1BM20CS001 passed</text>`).join('')}</g></svg>`)).jpeg().toBuffer();
+  await recognise([page]);                             // starts the OCR
+  const from = Date.now();
+  await recognise([page]);
+  const one = Date.now() - from;
+  const { text, confidence } = await recognise(Array(12).fill(page), one * 4);
+  assert.equal(confidence, 0);                         // a person must look
+  assert.match(text, /Asha Rao/);
+  assert.ok(text.split('\f').length < 12, text.split('\f').length);
+});
+
 test('a real picture is read end to end by the built-in OCR', async (t) => {
   t.after(stopOcr);
   const line = (y, size, s) => `<text x="100" y="${y}" font-family="Arial" font-size="${size}">${s}</text>`;
@@ -127,6 +177,10 @@ test('a real picture is read end to end by the built-in OCR', async (t) => {
   assert.equal(fields.type, 'GC');
   assert.equal(fields.sem, 6);
   assert.match(text, /GRADE CARD/);
+  for (const angle of [90, 180, 270]) {
+    const turned = await readDocument(await sharp(tiff).rotate(angle).png().toBuffer(), context);
+    assert.deepEqual([turned.fields.usn, turned.fields.name, turned.fields.sem], ['1BM20CS001', 'Asha Rao', 6], `turned ${angle}`);
+  }
 });
 
 test('text hidden in a PDF is never taken for what the page shows', async (t) => {

@@ -15,7 +15,11 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   const data = res && await res.json().catch(passOnAbort);
   if (res && res.ok && data) return data;
   // The session ended. /auth/ paths also answer 401, for a wrong password or code.
-  if (res && res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('dedms-signed-out'));
+  if (res && res.status === 401 && !path.startsWith('/auth/')) {
+    const ended = new Event('dedms-signed-out');
+    window.dispatchEvent(ended);
+    if (await ended.back) return api(path, { method, body, signal });      // the same person signed in again (session.jsx): go on where it stopped
+  }
   // `stale`: the edit was refused because somebody else changed the document meanwhile.
   throw Object.assign(new Error((data && data.error) || 'The server is not responding. Try again in a moment.'), { stale: Boolean(data && data.stale) });
 }

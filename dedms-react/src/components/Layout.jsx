@@ -1,11 +1,13 @@
-import { useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import logo from '../assets/img/bmsce_logo.jpg';
 import Icon from './Icon';
 import { useToast } from './Toasts';
+import { Loading } from './ui';
 import { useSession } from '../store/session';
 import { NAV, ROLE } from '../lib/lookups';
-import { initials } from '../lib/format';
+import { dtm, initials } from '../lib/format';
 
 /** Page frame taken from the college site: top strip, white header with the banner, blue menu bar, dark footer. */
 export default function Layout() {
@@ -18,13 +20,21 @@ export default function Layout() {
   // Asking the server on every page keeps the session alive while someone works, and applies changed permissions.
   useEffect(() => { refresh().catch(() => {}); }, [pathname, refresh]);
 
+  const [printed, setPrinted] = useState('');
+  useEffect(() => {                                    // a printed list says whose it is, as a printed document does
+    const stamp = () => flushSync(() => setPrinted(`Printed from DEDMS by ${user.name} (${user.email}), ${dtm(new Date())}`));
+    window.addEventListener('beforeprint', stamp);
+    return () => window.removeEventListener('beforeprint', stamp);
+  }, [user.name, user.email]);
+
   const leave = () => signOut().catch((err) => toast(`You are still signed in. ${err.message}`, 'bad'));
 
   const quickFind = (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     const kw = new FormData(form).get('kw').trim();
-    navigate(kw ? `/search?kw=${encodeURIComponent(kw)}` : '/search');
+    const usn = /^\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{2,3}$/i.test(kw);
+    navigate(usn ? `/student/${kw.toUpperCase()}` : kw ? `/search?kw=${encodeURIComponent(kw)}` : '/search');
     form.reset();
   };
 
@@ -69,7 +79,7 @@ export default function Layout() {
         </div>
       </nav>
 
-      <main className="main"><div className="container"><Outlet /></div></main>
+      <main className="main"><div className="container"><Suspense fallback={<Loading />}><Outlet /></Suspense><p className="printed">{printed}</p></div></main>
 
       <footer className="footer">
         <div className="container footer-in">

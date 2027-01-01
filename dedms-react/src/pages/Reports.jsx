@@ -1,4 +1,6 @@
 import { useSearchParams } from 'react-router-dom';
+import MissingReport from './MissingReport';
+import Retention from './Retention';
 import Icon from '../components/Icon';
 import { Empty, PageHead, Tabs } from '../components/ui';
 import { useToast } from '../components/Toasts';
@@ -9,7 +11,8 @@ import { ROLE } from '../lib/lookups';
 import { downloadCsv } from '../lib/csv';
 import { bytes, dtm, num, uniq } from '../lib/format';
 
-const TABS = [['dept', 'Department-wise'], ['batch', 'Batch-wise'], ['type', 'Document type'], ['user', 'User activity'], ['storage', 'Storage utilisation']];
+const TABS = [['dept', 'Department-wise'], ['batch', 'Batch-wise'], ['type', 'Document type'], ['user', 'User activity'], ['storage', 'Storage utilisation'], ['missing', 'Missing documents'], ['retention', 'Past retention']];
+const OWN = { missing: MissingReport, retention: Retention };      // these fetch and draw themselves
 const RANGES = [['all', 'All time'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months']];
 
 /**
@@ -77,7 +80,9 @@ export default function Reports() {
   const { can } = useSession();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  const tab = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'dept';
+  const tabs = TABS.filter(([k]) => k !== 'retention' || can('delete'));
+  const tab = tabs.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'dept';
+  const Own = OWN[tab];
   const range = RANGES.some(([k]) => k === params.get('range')) ? params.get('range') : 'all';
   const set = (next) => {
     const merged = { tab, range, ...next };
@@ -105,24 +110,24 @@ export default function Reports() {
 
   return (
     <>
-      <PageHead title="Reports" sub={`Counts cover approved ${seesPending ? 'and pending ' : ''}documents.`}
-        actions={(
+      <PageHead title="Reports" sub={!Own && `Counts cover approved ${seesPending ? 'and pending ' : ''}documents.`}
+        actions={!Own && (
           <>
             <button type="button" className="btn btn-light" onClick={() => window.print()}><Icon name="print" />Print</button>
             <button type="button" className="btn btn-primary" onClick={exportCsv}><Icon name="download" />Export CSV</button>
           </>
         )} />
 
-      <div className="toolbar">
+      {!Own && <div className="toolbar">
         <label className="inline">Uploaded
           <select value={range} onChange={(e) => set({ range: e.target.value })}>
             {RANGES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
           </select>
         </label>
-      </div>
+      </div>}
 
-      <Tabs value={tab} onChange={(t) => set({ tab: t })} items={TABS} />
-      <div className="tabpanel">
+      <Tabs value={tab} onChange={(t) => set({ tab: t })} items={tabs} />
+      {Own ? <div className="tabpanel"><Own /></div> : <div className="tabpanel">
         <div className="tablewrap">
           <table className="tbl">
             <thead>
@@ -148,7 +153,7 @@ export default function Reports() {
             </tfoot>
           </table>
         </div>
-      </div>
+      </div>}
     </>
   );
 }

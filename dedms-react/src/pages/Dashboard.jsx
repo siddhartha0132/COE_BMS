@@ -8,6 +8,13 @@ import { useApi } from '../lib/useApi';
 import { typeOf } from '../lib/lookups';
 import { DAY, MON, bytes, count, num, pad, uniq } from '../lib/format';
 
+const Alert = ({ text, to }) => <div className="banner banner-warn" role="alert"><span><Icon name="alert" /> {text}</span>{to && <Link to={to}>Open</Link>}</div>;
+/** Only for those who upload: others may not ask for the state of the reading service. */
+function ReaderAlert() {
+  const { data } = useApi('/read/health');
+  return data && !data.ok ? <Alert text={`${data.message}. No scan can be uploaded until it runs.`} /> : null;
+}
+
 export default function Dashboard() {
   const db = useDB();
   const { can } = useSession();
@@ -30,10 +37,20 @@ export default function Dashboard() {
     .map((b) => ({ l: String(b), full: 'Batch admitted in ' + b, v: inRepo((g) => g.batch === b) }));
   const byType = db.docTypes.map((t) => ({ l: t.name, full: t.name, v: inRepo((g) => g.type === t.code) })).filter((x) => x.v).sort((a, b) => b.v - a.v);
 
+  // The latest years one by one; the rest together, so that decades of old records do not fill the page.
+  const named = data.years.filter((y) => y.ay);
+  const older = named.slice(12).reduce((a, y) => a + y.n, 0);
+  const noYear = data.years.filter((y) => !y.ay).reduce((a, y) => a + y.n, 0);
+  const byYear = [...named.slice(0, 12).map((y) => ({ l: y.ay, full: 'Academic year ' + y.ay, v: y.n })),
+    ...(older ? [{ l: 'Earlier', full: 'Earlier academic years', v: older }] : []), ...(noYear ? [{ l: 'No year', full: 'No academic year recorded, such as certificates', v: noYear }] : [])];
+
   return (
     <>
       <PageHead title="Dashboard" sub="Digitisation progress across the Examination Section."
         actions={can('upload') && <Link className="btn btn-primary" to="/upload"><Icon name="upload" />Upload documents</Link>} />
+
+      {data.alerts.map((a) => <Alert key={a.text} {...a} />)}
+      {can('upload') && <ReaderAlert />}
 
       <div className="tiles">
         <Link className="tile" to="/search">
@@ -83,6 +100,10 @@ export default function Dashboard() {
           <div className="card-b"><HBars items={byType} unit="documents" labelWidth={212} /></div>
         </div>
         <div className="card">
+          <div className="card-h"><h2>Documents by academic year</h2></div>
+          <div className="card-b"><HBars items={byYear} unit="documents" labelWidth={92} /></div>
+        </div>
+        <div className="card" style={{ gridColumn: '1 / -1' }}>
           <div className="card-h"><h2>Recent uploads</h2><Link className="more" to="/search">View all ›</Link></div>
           {recent.length === 0 && <div className="card-b"><p className="hint">Nothing has been uploaded yet.</p></div>}
           <ul className="recent">

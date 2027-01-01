@@ -1,0 +1,11 @@
+{
+  "name": "coe-bms",
+  "private": true,
+  "description": "Only the check that covers all folders. Each folder is a package of its own.",
+  "scripts": {
+    "lint": "oxlint --react-plugin --deny-warnings -A react/jsx-key -A react/set-state-in-effect -A react/purity -A unicorn/no-new-array dedms-react dedms-server dedms-reader"
+  },
+  "devDependencies": {
+    "oxlint": "^1.100.0"
+  }
+}

@@ -3,30 +3,61 @@
    out of the text. */
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { createScheduler, createWorker } from 'tesseract.js';
+import sharp from 'sharp';
+import { createWorker } from 'tesseract.js';
 import { number } from './env.js';
 
 const langPath = path.join(path.dirname(createRequire(import.meta.url).resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
 export const AT_ONCE = number('READER_AT_ONCE', 1, 1, 64);            // files read at the same time
+const PAGE_MS = number('READER_PAGE_SECONDS', 30, 1, 3600) * 1000;      // a full page of small print takes about 10
+const UPRIGHT = 60;                // a page read with less confidence may lie on its side or upside down (those read at 27 to 40, straight ones above 80)
+const FILE_MS = 240000;            // the backend waits five minutes for an answer, in which the pages are also drawn
 
 // Without an errorHandler, Tesseract throws a second time where nobody can catch it, and the service stops.
-let engine;                        // started by the first scan, then kept: starting takes about a second
-function start() {
-  engine ??= (async () => {
-    const scheduler = createScheduler();
-    for (let i = 0; i < AT_ONCE; i += 1) scheduler.addWorker(await createWorker('eng', 1, { langPath, cacheMethod: 'none', errorHandler: () => {} }));
-    return scheduler;
-  })().catch((err) => { engine = undefined; throw err; });
-  return engine;
-}
-export async function stopOcr() { if (engine) await (await engine).terminate(); engine = undefined; }
+const start = () => createWorker('eng', 1, { langPath, cacheMethod: 'none', errorHandler: () => {} });
+const idle = [];                   // started when first needed, then kept: starting takes about a second
+export const stopOcr = () => Promise.all(idle.splice(0).map((worker) => worker.terminate()));
 
-/** Text of the page images, and how sure the OCR is of it (0 to 100, the least sure page counts, empty ones aside). */
-export async function recognise(images) {
-  const scheduler = await start();
+/** Is the page only noise? In print, neighbouring pixels are nearly always alike (up to 6 in 100 differ on a full page); in noise
+    half of them differ. Tesseract would search such a page for letters for more than a minute. */
+async function isNoise(image) {
+  const pixels = await sharp(image).greyscale().raw().toBuffer();
+  let changes = 0;
+  for (let i = 1; i < pixels.length; i += 1) if ((pixels[i] < 128) !== (pixels[i - 1] < 128)) changes += 1;
+  return changes > pixels.length * 0.3;
+}
+
+/** Text of the page images, and how sure the OCR is of it (0 to 100, the least sure page counts, empty ones aside). It is 0,
+    which sends the file to a person, if a page is noise or takes longer than READER_PAGE_SECONDS, or the file longer than `fileMs`.
+    The reading ends there. A page that lies a little crooked is straightened; one that reads badly is tried turned as well, first the way the page before it lay. */
+export async function recognise(images, fileMs = FILE_MS) {
+  const end = Date.now() + fileMs;
+  let worker = idle.pop() || await start();
   const pages = [];
-  for (const image of images) pages.push((await scheduler.addJob('recognize', image).catch((cause) => { throw new Error('A page could not be read', { cause }); })).data);
-  const sure = pages.filter((p) => p.text.trim()).map((p) => p.confidence);
+  let turn = 0;
+  const broken = (cause) => { throw new Error('A page could not be read', { cause }); };
+  try {
+    for (const image of images) {
+      if (await isNoise(image).catch(broken)) { pages.push({ text: '', confidence: 0, lost: true }); continue; }
+      let best = { text: '', confidence: 0 };
+      for (const angle of new Set([turn, 0, 180, 90, 270])) {
+        const page = angle ? await sharp(image).rotate(angle).jpeg({ quality: 90 }).toBuffer() : image;
+        let timer;
+        const late = new Promise((ok) => { timer = setTimeout(ok, Math.min(PAGE_MS, end - Date.now())); });
+        const read = await Promise.race([worker.recognize(page, { rotateAuto: true }).catch(broken), late]).finally(() => clearTimeout(timer));
+        if (!read) {
+          worker.terminate().catch(() => {});      // the only way to stop it; the next file starts another
+          worker = null;
+          break;
+        }
+        if (read.data.confidence > best.confidence) { best = read.data; turn = angle; }
+        if (best.confidence >= UPRIGHT || !read.data.text.trim()) break;
+      }
+      pages.push(worker ? best : { text: best.text, confidence: 0, lost: true });
+      if (!worker) break;
+    }
+  } finally { if (worker) idle.push(worker); }
+  const sure = pages.filter((p) => p.lost || p.text.trim()).map((p) => p.confidence);
   return { text: pages.map((p) => p.text).join('\n\f'), confidence: sure.length ? Math.min(...sure) : 0 };
 }
 
@@ -45,11 +76,12 @@ function findUsn(text, tidyUsn) {
   // OCR nearly always prints the leading 1 as I or L, and the I of a department (IS) as 1. The first place is always a
   // digit and a department always letters, so these two slips need no person to look.
   const read = [...text.matchAll(/[A-Z0-9]{10,12}/gi)].map(([seen]) => {
-    // One character is sometimes read twice: 1 as 1I at the start, 0 as O0 in the number.
-    const once = seen.length === 10 ? seen : seen.replace(/^1[IL](?=[A-Z]{2}\d{2})/i, '1').replace(/O0(?=\d{2}$)/i, '0');
+    // One character is sometimes read twice: 1 as 1I at the start, 0 as O0 in the number. The first needs no person either: a college has two letters.
+    const lead = seen.length === 10 ? seen : seen.replace(/^1[IL](?=[A-Z]{2}\d{2})/i, '1');
+    const once = lead.length === 10 ? lead : lead.replace(/O0(?=\d{2}$)/i, '0');
     const nines = once.slice(-3).replace(/[gq]/g, '9');          // a 9 with a tail is often read as g or q
     const u = tidyUsn((once.slice(0, -3) + nines).toUpperCase().replace(/^[IL](?=[A-Z]{2}\d{2})/, '1').replace(/^(1[A-Z]{2}\d{2})1(?=[A-Z]\d{3}$)/, '$1I'));
-    return { ...u, repaired: u.repaired || once !== seen || nines !== once.slice(-3) };
+    return { ...u, repaired: u.repaired || once !== lead || nines !== once.slice(-3) };
   }).filter((u) => u.valid);
   // On a sheet that lists many students no single USN is "the" USN; the document type decides whether it is used.
   return (read.find((u) => !u.repaired) || read[0] || { usn: '' });

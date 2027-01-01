@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useApi } from '../lib/useApi';
+import { useSession } from '../store/session';
 import { deptOf, typeByCode } from '../lib/lookups';
 import { count } from '../lib/format';
 
@@ -21,6 +22,7 @@ function Answer({ m, pages, onPage }) {
 /** A conversation with the assistant: about every document, or about one if `doc` is given. Kept only while the page is open. */
 export default function Chat({ doc, onPage, examples }) {
   const { data: state, error, reload } = useApi('/assistant');
+  const { can } = useSession();
   const [messages, setMessages] = useState([]);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState('');
@@ -43,11 +45,13 @@ export default function Chat({ doc, onPage, examples }) {
   };
 
   if (!state && !error) return null;
-  if (error || !state.ready) {
+  const off = error || !state.ready;
+  if (error || (off && doc)) {
     return <div className="banner banner-warn"><span>The assistant is not available. {error || state.message}</span><button type="button" className="btn btn-sm btn-light" onClick={reload}>Check again</button></div>;
   }
   return (
     <div className="chat">
+      {off && <div className="banner banner-warn"><span>{state.message} Until then I can only count and list documents and answer from the student register.</span><button type="button" className="btn btn-sm btn-light" onClick={reload}>Check again</button></div>}
       <div className="chatlog" role="log" aria-label="Conversation" tabIndex={0}>
         {!messages.length && (
           <div className="chatstart">
@@ -63,8 +67,10 @@ export default function Chat({ doc, onPage, examples }) {
               <p className="msg-note">
                 Looked for {Object.entries(m.filters).map(([k, v]) => `${LABELS[k]}: ${shown(k, v)}`).join(' · ')}.{' '}
                 {m.total > 0 && <Link to={'/search?' + new URLSearchParams(m.filters)}>Open {count(m.total, 'matching document')}</Link>}
+                {m.missing && m.filters.batch && can('reports') && <Link to={'/reports?' + new URLSearchParams({ tab: 'missing', ...m.filters })}>Open the whole list, to print or save it</Link>}
               </p>
             )}
+            {m.taught && <p className="msg-note">From the section’s own notes (training.md): {m.taught.join(' · ')}</p>}
             {!doc && m.role === 'assistant' && m.sources.length > 0 && (
               <ul className="msg-src" aria-label="Documents used">
                 {m.sources.map((d) => <li key={d.id}><Link to={'/doc/' + d.id}>{d.id}</Link> {(typeByCode(d.type) || {}).name}{d.sem ? `, semester ${d.sem}` : ''}, {d.name || d.title}</li>)}

@@ -17,20 +17,24 @@ documents are encrypted and stored by the backend, and a new installation starts
 | [`dedms-reader/`](dedms-reader/) | The reading service: reads each scan on the college's own server, with built-in OCR or a vision model through Ollama, so no scan leaves the campus. The backend also uses its code to draw pages, so its packages must be installed. |
 | [`dedms-ui/`](dedms-ui/) | The first prototype in plain HTML, CSS and JavaScript. Kept for reference; it predates sign-in by email. |
 
+Staff start with [`MANUAL.md`](MANUAL.md): uploading, approving, finding and printing, in two pages with a Hindi summary.
+
 ## Run it
 
-Needs Node.js 22.13 or newer. Use three terminals, in this order.
+Needs Node.js 22.16 or newer. Use three terminals, in this order.
 
 ```bash
 cd dedms-reader
 npm install
+cp .env.example .env
+node -p "require('crypto').randomBytes(32).toString('hex')"          # put it after READER_SECRET= in .env, here and in dedms-server
 npm start
 ```
 
 ```bash
 cd dedms-server
 npm install
-cp .env.example .env                                                # to try it, set ALLOW_LOG_MFA=true in it
+cp .env.example .env                                                # set READER_SECRET in it; to try it, also ALLOW_LOG_MFA=true
 npm run setup -- --email you@college.example --name "Your Name"     # once
 npm start
 ```
@@ -45,7 +49,7 @@ Then open the address it prints and sign in with that email address and the temp
 printed. Super Administrators are also asked for an emailed code. With `ALLOW_LOG_MFA=true` it is printed in the
 backend's terminal; for real use set `SMTP_URL` instead. With neither, they cannot sign in. Import the student register first (Masters › Student register), since
 uploads are checked against it. To try the portal without real records, run `npm run sample -- add 10000` in
-`dedms-server`. For real use see [`dedms-server/README.md`](dedms-server/README.md): HTTPS, mail,
+`dedms-server`. To install it on the college server follow [`DEPLOY.md`](DEPLOY.md); [`dedms-server/README.md`](dedms-server/README.md) explains HTTPS, mail,
 backup and the encryption key. See [`dedms-react/README.md`](dedms-react/README.md) for the folder
 layout.
 
@@ -81,3 +85,24 @@ metadata fields, student register), users and permissions, audit log, settings.
 | Basic format training | Partly. Masters › Document types holds recognition notes, used when a vision model is installed. Learning from format samples is not built. `npm run try` in `dedms-reader` measures accuracy on real scans |
 | Multiple views | Search: Documents view and Students view; the student file |
 | Segregation of the documents | Each document is filed under its student, type and semester (5 semesters, 5 grade cards) |
+
+## Checks
+
+`npm test` in each of the three folders. `npm install && npm run lint` in this one checks the code of all three. GitHub runs both, a build
+and `npm audit` on every push (`.github/workflows/test.yml`).
+
+## Where it stands against the SRS
+
+Section numbers are those of the *Software Requirement Specification for DEDMS*.
+
+| SRS | What was decided |
+|---|---|
+| 8, Cloud and hybrid storage | **On-premise only.** No scan leaves the campus, and Settings offers nothing else. Cloud storage needs a provider, a contract and an agreement on personal data first. For a second place, point `BACKUP_DIR` to another machine: everything in the backup is encrypted |
+| 6, Year-wise documents | Dashboard: documents by academic year and by batch |
+| 4.5, In-browser PDF viewing | The viewer draws the pages, and **Open PDF** shows the original in the browser's own viewer. That needs the *download* permission, because a browser can save what it shows |
+| 7, Secure file transfer (HTTPS) | Where others can reach the server, it starts only with HTTPS |
+| 7, Encrypted storage | The scans and the backup are encrypted. The live database is not: use disk encryption on the server |
+| 11, Barcode and QR code retrieval | Not built: the SRS lists it as a future enhancement |
+| 5, New user roles | Not built: the SRS marks it "(future)". The three roles of section 3 have permissions that can be changed on the Users page |
+
+The cloud, the barcodes and new roles are for the Controller of Examinations to decide.

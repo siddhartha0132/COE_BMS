@@ -9,7 +9,7 @@
 
 :root{
   --primary:#0088cc;            /* college site primary: stripes, chart marks, focus */
-  --primary-strong:#007ab8;     /* same blue, a step deeper so white text on it stays readable */
+  --primary-strong:#0072ac;     /* same blue, deep enough to read as text on the grey page and under white text */
   --primary-dark:#006699;       /* college site hover / active */
   --primary-tint:#e8f4fb;
   --primary-tint2:#cfe8f6;
@@ -39,6 +39,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .muted{color:var(--muted)}
 .ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .grow{flex:1}
+.loading{padding:48px 20px;text-align:center;color:var(--muted)}
 
 /* ── Top strip, header, navigation (mirrors the college site) ── */
 .topstrip{border-top:3px solid var(--primary);background:#f7f7f7;border-bottom:1px solid var(--line);font-size:12.5px}
@@ -59,7 +60,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 .mainnav{background:var(--primary-strong);position:sticky;top:0;z-index:20}
 .mainnav-in{display:flex;align-items:stretch;justify-content:space-between;gap:16px}
-.navlinks{display:flex;overflow-x:auto;scrollbar-width:none;margin-left:-15px}
+/* A shade at the edge where more of the menu is hidden. The first two layers move with the links and cover it at either end. */
+.navlinks{display:flex;overflow-x:auto;scrollbar-width:none;margin-left:-15px;background:
+  linear-gradient(to right,var(--primary-strong) 40%,transparent) left/48px 100% no-repeat local,
+  linear-gradient(to left,var(--primary-strong) 40%,transparent) right/48px 100% no-repeat local,
+  linear-gradient(to right,rgba(0,20,40,.6),transparent) left/24px 100% no-repeat scroll,
+  linear-gradient(to left,rgba(0,20,40,.6),transparent) right/24px 100% no-repeat scroll}
 .navlinks::-webkit-scrollbar{display:none}
 .navlink{display:flex;align-items:center;gap:7px;padding:0 15px;height:52px;color:#fff;font-weight:600;font-size:13px;text-transform:uppercase;white-space:nowrap}
 .navlink:hover{background:var(--primary-dark);color:#fff;text-decoration:none}
@@ -80,6 +86,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .pagehead p{margin-top:2px;color:var(--muted)}
 .pagehead-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .crumb{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+.crumb a{text-decoration:underline}
 
 /* ── Buttons ── */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:var(--radius);padding:7px 14px;font-weight:500;font-size:13.5px;line-height:1.4;cursor:pointer;background:none;white-space:nowrap;text-decoration:none}
@@ -109,7 +116,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .card-b{padding:18px}
 .card-f{padding:12px 18px;border-top:1px solid var(--line-soft);display:flex;justify-content:flex-end;gap:10px;align-items:center;flex-wrap:wrap}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-.stack{display:grid;gap:20px;align-content:start}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-content:start}
 .hint{font-size:12.5px;color:var(--muted)}
 
 /* ── Stat tiles ── */
@@ -232,6 +239,7 @@ td.sharecell{width:160px}
 
 /* ── Banners, toasts, modal ── */
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:1px solid;border-radius:var(--radius);padding:10px 14px;margin-bottom:16px}
+.banner .sub{display:block;margin-top:3px}
 .banner-warn{background:var(--warn-tint);border-color:#f0d58a;color:#5c3d00}
 .banner-bad{background:var(--danger-tint);border-color:#f3c2c7;color:var(--danger-dark)}
 .banner-ok{background:var(--ok-tint);border-color:#b7dfc6;color:#155c36}
@@ -305,6 +313,11 @@ td.sharecell{width:160px}
 .uptabs{padding:10px 12px 0;background:#f7f9fa;border-bottom:1px solid var(--line)}
 .uptabs .tabs{border-bottom:0}
 .uptabs .tab{padding:6px 12px;font-size:13px}
+.scanbox{margin-bottom:16px}
+.scanbox>div{border:1px solid var(--line);margin-bottom:6px;background:var(--bg)}
+.scantop{height:360px;overflow:hidden}
+.scanbox img{display:block;width:100%}
+.scanbox p{padding:16px}
 .xcheck{margin-top:18px;padding-top:16px;border-top:1px solid var(--line-soft)}
 .xcheck h3{font-size:14px;margin-bottom:10px}
 .matchcard{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;background:#fbfcfd}
@@ -335,6 +348,7 @@ td.sharecell{width:160px}
 .optcard span span{font-size:12.5px;color:var(--muted);display:block}
 
 /* ── Sign-in ── */
+.relogin{width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0}
 .login{min-height:100vh;display:flex;flex-direction:column;background:#eef2f5}
 .login-bar{border-top:3px solid var(--primary);background:#fff;padding:14px 0}
 .login-bar img{height:64px;display:block;max-width:100%;object-fit:contain;object-position:left}
@@ -389,7 +403,9 @@ td.sharecell{width:160px}
   .steps li+li{border-left:1px solid var(--line);border-top:0}
   .vstage{height:480px;padding:12px}
 }
+.printed{display:none}
 @media print{
+  .printed{display:block;margin-top:12px;font-size:12px}
   .topstrip,.mainnav,.hdr-user,.pagehead-actions,.footer,.toolbar,#toast-root,.tabs{display:none!important}
   body{background:#fff}
   .card,.tabpanel{box-shadow:none}

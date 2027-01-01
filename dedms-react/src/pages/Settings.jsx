@@ -1,9 +1,12 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import Icon from '../components/Icon';
 import { PageHead, StatusBadge } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { mutate, useDB } from '../store/store';
 import { api } from '../lib/api';
 import { bytes, dtm, num } from '../lib/format';
+import { useApi } from '../lib/useApi';
 
 const MODES = [
   ['onprem', 'On-premise', 'Files stay on the college’s own servers.'],
@@ -21,13 +24,46 @@ function NumberField({ id, name, label, value, hint }) {
     </div>
   );
 }
+/** What is in order and what is not, and what was wrong lately. */
+function SystemStatus({ alerts, onSave }) {
+  const { data, error, reload } = useApi('/status');
+  const bad = data ? data.signals.filter((s) => s.text) : [];
+  return (
+    <form className="card" onSubmit={onSave} key={JSON.stringify(alerts)}>
+      <div className="card-h">
+        <h2>System status</h2>
+        {data && <StatusBadge status={bad.length ? 'Rejected' : 'Approved'} label={bad.length ? `${bad.length} to look at` : 'All in order'} />}
+        <button type="button" className="btn btn-sm btn-light" onClick={reload}>Check again</button>
+      </div>
+      <div className="card-b stack" style={{ gap: 16 }}>
+        {error && <p className="hint">{error}</p>}
+        <ul className="checks">
+          {data && data.signals.map((s) => <li key={s.id} className={s.text ? 'bad' : 'ok'}><Icon name={s.text ? 'x' : 'check'} /><span><strong>{s.name}:</strong> {s.text || 'in order'}</span></li>)}
+        </ul>
+        {data && data.recent.length > 0 && (
+          <div>
+            <h3>Latest alerts</h3>
+            <ul className="actlist">{data.recent.map((a) => <li key={a.at + a.detail}><strong>{a.action === 'Alert over' ? `Over: ${a.detail}` : a.detail}</strong><span>{dtm(new Date(a.at))}</span></li>)}</ul>
+            <Link to="/audit">All of them are in the audit log</Link>
+          </div>
+        )}
+        <div className="formgrid">
+          <div className="fld"><label htmlFor="s_al">Email alerts to</label><input id="s_al" name="email" type="email" defaultValue={alerts.email} placeholder="name@college-domain" />
+            <small>{data && !data.mail ? 'No mail server is set up (SMTP_URL), so nobody is emailed. ' : ''}One person who acts on it. They are told when something goes wrong, every day while it lasts, and when it is over.</small></div>
+          <NumberField id="s_dg" name="diskGB" label="Warn when the disk has less than (GB free)" value={alerts.diskGB} />
+        </div>
+      </div>
+      <div className="card-f"><button className="btn btn-primary">Save alert settings</button></div>
+    </form>
+  );
+}
 const valuesOf = (form) => Object.fromEntries(new FormData(form));
 
 export default function Settings() {
   const db = useDB();
   const toast = useToast();
   const { settings } = db;
-  const { storage, backup, security, lastBackup, usedKB } = settings;
+  const { storage, backup, security, alerts, lastBackup, usedKB } = settings;
   const [running, setRunning] = useState(false);
   const pct = (usedKB / (storage.capacityGB * 1048576)) * 100;
 
@@ -51,6 +87,7 @@ export default function Settings() {
     setRunning(false);
   };
   const saveStorage = save('storage', 'Storage settings saved.');
+  const saveAlerts = save('alerts', 'Alert settings saved.');
   const saveBackup = save('backup', 'Backup settings saved.');
   // An unticked box is absent from the form; the lock duration has no field here and must be kept.
   const saveSecurity = save('security', 'Security settings saved.', (v) => ({ mixed: v.mixed === 'on', selfApproval: v.selfApproval === 'on', lockMinutes: security.lockMinutes }));
@@ -59,6 +96,7 @@ export default function Settings() {
     <>
       <PageHead title="Settings" sub="Storage, backup and security for the whole system." />
       <div className="stack">
+        <SystemStatus alerts={alerts} onSave={saveAlerts} />
         <form className="card" onSubmit={saveStorage} key={`${storage.mode}-${storage.capacityGB}`}>
           <div className="card-h"><h2>Storage</h2><span className="hint">{bytes(usedKB)} used of {num(storage.capacityGB)} GB</span></div>
           <div className="card-b stack" style={{ gap: 16 }}>

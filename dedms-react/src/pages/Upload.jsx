@@ -8,7 +8,8 @@ import { useDB } from '../store/store';
 import { useSession } from '../store/session';
 import { api } from '../lib/api';
 import { useApi } from '../lib/useApi';
-import { fieldsFor, listOpts, typeByCode, typeOpts } from '../lib/lookups';
+import { WIDE, fieldOpts, fieldsFor, typeByCode, typeOpts } from '../lib/lookups';
+import { PER_SEMESTER } from '../lib/students';
 import { bytes, count, initials, num } from '../lib/format';
 
 /* One batch: up to 2,000 files or 2 GB. Each file is read automatically, matched to a student in
@@ -25,11 +26,13 @@ const AT_ONCE = 3;                 // files read, or sent, at the same time
 const NO_CHECK = { student: null, checks: [], ok: false };
 const STEPS = ['Add files', 'Read and cross-check', 'Fix the exceptions', 'Submit for approval'];
 
+const needed = (field, type) => field.required || (field.key === 'sem' && PER_SEMESTER.includes(type));
+
 /** Keys of the required fields this file still lacks. */
 function missing(file) {
   const out = file.meta.type ? [] : ['type'];
   fieldsFor(file.meta.type).forEach((m) => {
-    if (m.required && !String(file.meta[m.key] ?? '').trim()) out.push(m.key);
+    if (needed(m, file.meta.type) && !String(file.meta[m.key] ?? '').trim()) out.push(m.key);
   });
   return out;
 }
@@ -49,7 +52,7 @@ const needsPerson = (state) => state === 'details' || state === 'review';
 function toForm(file) {
   const form = new FormData();
   form.append('file', file.blob, file.name);
-  form.append('meta', JSON.stringify({ meta: file.meta, conf: file.conf, override: file.accepted }));
+  form.append('meta', JSON.stringify({ meta: file.meta, conf: file.conf, override: file.accepted, ...(file.replaces && { replaces: file.replaces, replaceReason: file.replaceReason }) }));
   return form;
 }
 
@@ -79,7 +82,7 @@ function droppedFiles(dataTransfer) {
 
 const BADGE = {
   error: ['bad', 'x', 'Not supported'], details: ['warn', 'alert', 'Needs details'], review: ['warn', 'alert', 'Check needed'],
-  verified: ['ok', 'check', 'Verified'], accepted: ['ok', 'check', 'Accepted by hand'],
+  verified: ['ok', 'check', 'Matches register'], accepted: ['ok', 'check', 'Ready, with your reason'],
 };
 function StateBadge({ state }) {
   if (state === 'reading') return <span className="badge badge-info badge-plain">Reading…</span>;
@@ -102,8 +105,29 @@ function summaryOf(file, state) {
   return s ? `${what} → ${s.name} · ${s.usn}` : `${what} → ${file.meta.title || file.meta.name || ''}`;
 }
 
+/** The first page of the scan, to compare the details with. Drawn by the server, since browsers show no TIFF. */
+function ScanPicture({ file }) {
+  const [page, setPage] = useState('');
+  const [failed, setFailed] = useState('');
+  const [whole, setWhole] = useState(false);
+  useEffect(() => {
+    const control = new AbortController();
+    const body = new FormData();
+    body.append('file', file.blob, file.name);
+    api('/read/page', { method: 'POST', body, signal: control.signal }).then((r) => setPage(r.page), (err) => { if (!control.signal.aborted) setFailed(err.message); });
+    return () => control.abort();
+  }, [file.blob, file.name]);
+  if (failed) return <p className="hint">The scan cannot be shown: {failed}</p>;
+  return (
+    <div className="scanbox">
+      <div className={whole ? '' : 'scantop'}>{page ? <img src={page} alt={`First page of ${file.name}`} /> : <p className="hint">Loading the scan…</p>}</div>
+      <button type="button" className="linkbtn" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? 'Show only the top of the page' : 'Show the whole page'}</button>
+    </div>
+  );
+}
+
 /** The right-hand panel: what was read from the selected file (editable) and how it cross-checked. */
-function ReviewPanel({ file, state, showMissing, onChange, canAccept, onAccept }) {
+function ReviewPanel({ file, state, showMissing, onChange, canWiden, canAccept, onAccept, onReplace }) {
   if (!file) return <Empty title="No file selected"><p>Add files, then pick one to see what was read from it and how it cross-checked.</p></Empty>;
 
   const head = (
@@ -158,14 +182,15 @@ function ReviewPanel({ file, state, showMissing, onChange, canAccept, onAccept }
   return (
     <>{head}
       <div className="card-b">
+        <ScanPicture key={file.id} file={file} />
         {Object.keys(file.ocr).length === 0 && !file.accepted && (
           <div className="banner banner-warn"><span><Icon name="alert" /> {file.readNote ? `This scan could not be read: ${file.readNote}.` : 'Nothing could be read from this scan.'} Enter the details by hand.</span></div>
         )}
         {file.failed && <div className="banner banner-bad"><span><Icon name="alert" /> Not submitted: {file.failed}</span></div>}
         <div className="formgrid">
           {field('type', 'Document type', true, select('type', typeOpts()), true)}
-          {fieldsFor(m.type).map((x) => field(x.key, x.label, x.required,
-            x.type === 'list' ? select(x.key, listOpts(x.source)) : (
+          {fieldsFor(m.type).map((x) => field(x.key, x.label, needed(x, m.type),
+            x.type === 'list' ? select(x.key, fieldOpts(x, typeByCode(m.type), canWiden)) : (
               <input id={'u_' + x.key} type={x.type === 'number' ? 'number' : x.type === 'date' ? 'date' : 'text'}
                 value={m[x.key] ?? ''} onChange={(e) => onChange(x.key, e.target.value)} />
             ), x.key === 'title'))}
@@ -184,12 +209,19 @@ function ReviewPanel({ file, state, showMissing, onChange, canAccept, onAccept }
               </div>
             )}
             <ul className="checks">
-              {checks.map((c) => <li key={c.id} className={c.ok ? 'ok' : 'bad'}><Icon name={c.ok ? 'check' : 'x'} /><span>{c.text}</span></li>)}
+              {checks.map((c) => <li key={c.id} className={c.ok ? 'ok' : 'bad'}><Icon name={c.ok ? 'check' : 'x'} /><span>{c.text}{c.doc && <>: <Link to={'/doc/' + c.doc} target="_blank">{c.doc}</Link></>}</span></li>)}
+              {file.replaces && <li className="ok"><Icon name="check" /><span>It will replace {file.replaces}: {file.replaceReason}</span></li>}
             </ul>
-            {state === 'review' && (
+            {checks.some((c) => c.doc) && (
               <div className="xcheck-acts">
-                {canAccept && <button type="button" className="btn btn-sm btn-outline" onClick={onAccept}>Accept as correct</button>}
-                <span className="hint">{canAccept ? 'Only after comparing with the scan. It is recorded as accepted by hand, with your reason.' : 'Correct the details, or have someone who may accept failed checks upload it.'}</span>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => onReplace(checks.find((c) => c.doc).doc)}>It replaces the older one</button>
+                <span className="hint">Only for a corrected or revaluation document. The older one is kept as history. If this is the same paper again, remove this file.</span>
+              </div>
+            )}
+            {state === 'review' && !checks.some((c) => c.doc) && (
+              <div className="xcheck-acts">
+                <button type="button" className="btn btn-sm btn-primary" onClick={onAccept}>{canAccept ? 'Accept as correct' : 'Mark for a second check'}</button>
+                <span className="hint">{canAccept ? 'Only after comparing with the scan. It is recorded as accepted by hand, with your reason.' : 'Enter what the paper says, even if the register differs. Then mark it with a reason and submit it with the others: another person compares it with the scan and decides.'}</span>
               </div>
             )}
           </div>
@@ -201,7 +233,7 @@ function ReviewPanel({ file, state, showMissing, onChange, canAccept, onAccept }
 
 export default function Upload() {
   useDB();
-  const { can, refresh } = useSession();
+  const { can, limited, refresh } = useSession();
   const toast = useToast();
   const [files, setFiles] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -213,9 +245,10 @@ export default function Upload() {
   const register = useApi('/students?size=1').data;
   const [dragOver, setDragOver] = useState(false);
   const [accepting, setAccepting] = useState(false);  // asking why the selected file is accepted although a check failed
+  const [replacing, setReplacing] = useState('');     // the document that the selected file is said to replace, while asking why
   const nextId = useRef(0);
 
-  const { data: reader } = useApi('/read/health');
+  const { data: reader, reload: askReader } = useApi('/read/health');
 
   // Files are read a few at a time.
   const inFlight = useRef(new Map());      // file id -> AbortController
@@ -229,13 +262,13 @@ export default function Upload() {
       body.append('file', f.blob, f.name);
       api('/read', { method: 'POST', body, signal: control.signal }).then(
         (r) => ({ meta: r.fields || {}, ocr: r.sources || {}, conf: r.confidence || 0, readNote: '' }),
-        (err) => ({ meta: {}, ocr: {}, conf: 0, readNote: err.message }),
+        (err) => { askReader(); return { meta: {}, ocr: {}, conf: 0, readNote: err.message }; },
       ).then((read) => {
         inFlight.current.delete(f.id);
         if (!control.signal.aborted) change(f.id, { ...read, status: 'ready' });
       });
     });
-  }, [files]);
+  }, [files, askReader]);
   useEffect(() => {
     const requests = inFlight.current;
     return () => requests.forEach((control) => control.abort());      // leaving the page stops what is still being read
@@ -249,10 +282,12 @@ export default function Upload() {
     const timer = setTimeout(() => {
       waitingForCheck.forEach((f) => checking.current.add(f.meta));
       inTurn(waitingForCheck, async (f) => {
-        const check = await api('/documents/check', { method: 'POST', body: { meta: f.meta, conf: f.conf } })
+        const check = await api('/documents/check', { method: 'POST', body: { meta: f.meta, conf: f.conf, replaces: f.replaces } })
           .catch((err) => ({ ...NO_CHECK, checks: [{ id: 'failed', ok: false, text: `Could not be cross-checked: ${err.message}` }] }));
         checking.current.delete(f.meta);
-        change(f.id, (x) => (x.meta === f.meta ? { check } : {}));    // edited meanwhile: this answer is out of date
+        // What the register knows of this student fills what is still blank.
+        const known = check.student ? Object.fromEntries(['dept', 'prog', 'batch'].filter((k) => !f.meta[k]).map((k) => [k, check.student[k]])) : {};
+        change(f.id, (x) => (x.meta === f.meta ? { check, meta: { ...f.meta, ...known } } : {}));    // edited meanwhile: this answer is out of date
       });
     }, 300);
     return () => clearTimeout(timer);
@@ -279,7 +314,7 @@ export default function Upload() {
       const ext = x.name.includes('.') ? x.name.split('.').pop().toLowerCase() : '';
       added.push({
         id: nextId.current, name: x.name, sizeKB, ext, status: OK_EXT.includes(ext) ? 'queued' : 'error',
-        meta: {}, ocr: {}, blob: x.blob, readNote: '', conf: 0, check: null, accepted: '', failed: '',
+        meta: {}, ocr: {}, blob: x.blob, readNote: '', conf: 0, check: null, accepted: '', failed: '', replaces: '', replaceReason: '',
       });
     });
     const leftOut = list.filter((x) => !x.name.startsWith('.')).length - added.length;
@@ -299,7 +334,8 @@ export default function Upload() {
       const ocr = { ...f.ocr };
       delete ocr[key];                    // once edited by hand, the value is no longer "from OCR"
       const meta = { ...f.meta, [key]: value };
-      return { ...f, meta, ocr, accepted: '', failed: '', check: null };
+      if (key === 'type' && meta.dept === WIDE) meta.dept = '';
+      return { ...f, meta, ocr, accepted: '', failed: '', check: null, replaces: '', replaceReason: '' };
     });
   };
   const remove = (id) => {
@@ -338,7 +374,7 @@ export default function Upload() {
     if (waiting) return toast('Files are still being read. Try again in a moment.', 'bad');
     if (!ready.length) {
       if (toCheck.length) { setShowMissing(true); setFilter('check'); setPage(1); setSelected(toCheck[0].id); }
-      return toast(valid ? 'Nothing is ready yet. Fix or accept the files marked for checking first.' : 'Add at least one supported file first.', 'bad');
+      return toast(valid ? 'Nothing is ready yet. Open each file under “To check”: complete it, or mark it for a second check.' : 'Add at least one supported file first.', 'bad');
     }
     const sent = new Set();
     const refused = new Map();
@@ -359,6 +395,7 @@ export default function Upload() {
     setFilter(rest.some((f) => f.status !== 'error') ? 'check' : 'all');
     setPage(1);
     setShowMissing(rest.length > 0);
+    window.scrollTo(0, 0);              // the result is told at the top of the page
     return undefined;
   };
 
@@ -405,7 +442,7 @@ export default function Upload() {
               </div>
               <div className="upmeta">
                 <span>{num(files.length)} of {num(MAX_FILES)} files · {bytes(totalKB)} of 2 GB</span>
-                <span>{!reader ? 'Checking the reading service…' : reader.ok ? `Reading service ready · ${reader.model} · scans stay on this server` : `${reader.message}. Details must be entered by hand.`}</span>
+                <span>{!reader ? 'Checking the reading service…' : reader.ok ? `Reading service ready · ${reader.model} · scans stay on this server` : `${reader.message}. Nothing can be submitted until it runs.`}</span>
               </div>
             </div>
           </div>
@@ -434,7 +471,7 @@ export default function Upload() {
                 <fieldset className="plain" disabled={Boolean(sending)}>
                 <div className="uptabs">
                   <Tabs value={filter} onChange={(t) => { setFilter(t); setPage(1); }}
-                    items={[['all', 'All', files.length], ['ok', 'Verified', ready.length], ['check', 'To check', toCheck.length], ['error', 'Not supported', unsupported.length]]} />
+                    items={[['all', 'All', files.length], ['ok', 'Ready', ready.length], ['check', 'To check', toCheck.length], ['error', 'Not supported', unsupported.length]]} />
                 </div>
                 {rows.length ? (
                   <ul className="filelist">
@@ -460,7 +497,7 @@ export default function Upload() {
                 <Pager total={shown.length} page={current} size={PAGE_SIZE} onPage={setPage} />
                 <div className="upbar">
                   <span>
-                    {waiting ? `${num(waiting)} still being read` : `${num(ready.length)} verified`}
+                    {waiting ? `${num(waiting)} still being read` : `${num(ready.length)} ready`}
                     {toCheck.length > 0 && ` · ${num(toCheck.length)} to check`}
                     {unsupported.length > 0 && ` · ${num(unsupported.length)} not supported`}
                   </span>
@@ -476,13 +513,21 @@ export default function Upload() {
 
         <div className="card">
           <fieldset className="plain" disabled={Boolean(sending)}><ReviewPanel file={selectedFile} state={selectedFile && stateFor(selectedFile)} showMissing={showMissing} onChange={setField}
-            canAccept={can('override')} onAccept={() => setAccepting(true)} /></fieldset>
+            canWiden={can('wide') && !limited} canAccept={can('override')} onAccept={() => setAccepting(true)} onReplace={setReplacing} /></fieldset>
         </div>
       </div>
 
+      {replacing && (
+        <FormModal title={`Replace ${replacing}`} submit="Replace it"
+          intro={`Once another person has approved ${selectedFile.name}, it is the current document and ${replacing} is kept as its older version.`}
+          fields={[{ key: 'why', label: 'Why is there a newer one?', type: 'select', required: true, options: [['', 'Select…'], ...['Revaluation', 'Correction of a mistake', 'Better scan of the same paper', 'Duplicate issued by the college'].map((x) => [x, x])] }, { key: 'more', label: 'Letter or order number (optional)' }]}
+          onSubmit={({ why, more }) => edit((f) => ({ ...f, replaces: replacing, replaceReason: (more ? `${why}, ${more}` : why).slice(0, 300), meta: { ...f.meta }, check: null, failed: '' }))}
+          onClose={() => setReplacing('')} />
+      )}
       {accepting && (
-        <FormModal title={'Accept ' + selectedFile.name} intro="A check failed for this file. Accept it only after comparing the details with the scan." submit="Accept as correct"
-          fields={[{ key: 'reason', label: 'Reason', type: 'textarea', required: true, hint: 'At most 300 characters. It is kept in the audit log.' }]}
+        <FormModal title={(can('override') ? 'Accept ' : 'Second check for ') + selectedFile.name} submit={can('override') ? 'Accept as correct' : 'Mark for a second check'}
+          intro={can('override') ? 'A check failed for this file. Accept it only after comparing the details with the scan.' : 'Say what the other person should know. They see your reason beside the scan.'}
+          fields={[{ key: 'reason', label: 'Reason', type: 'textarea', required: true, value: selectedFile.check.checks.every((c) => c.ok || c.id === 'conf') ? 'The scan is hard to read. I entered the details from the paper.' : '', hint: 'At most 300 characters. It is kept in the audit log.' }]}
           onSubmit={({ reason }) => {
             if (!reason || reason.length > 300) { toast('Give a reason of at most 300 characters.', 'bad'); return false; }
             return edit((f) => ({ ...f, accepted: reason, failed: '' }));

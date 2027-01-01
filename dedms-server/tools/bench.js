@@ -48,7 +48,7 @@ if (!filled) {
   console.timeEnd(`filling ${N} documents`);
 }
 
-const app = createApp({ db, files: null, backup: null, config: { openSignIn: true } });
+const app = createApp({ db, files: null, backup: { last: () => null }, config: { openSignIn: true } });
 const server = app.listen(0, '127.0.0.1');
 await new Promise((ok) => { server.once('listening', ok); });
 const base = `http://127.0.0.1:${server.address().port}/api`;

@@ -1,7 +1,9 @@
 # What the assistant is taught
 
-The server reads this file each time it starts and teaches it to the language model on that machine. Nothing else
-has to be run. To teach something, add an entry below and restart the server.
+Owner: the Controller of Examinations, who decides what it says.
+
+To teach something, add an entry below, let somebody else read it, accept it with `npm run training -- accept --by "Name"`
+and restart the server. Until it is accepted the server uses the version before. `npm run training` shows what is changed.
 
 - An entry is a line that starts with two # signs and a space, holding a question as people would ask it, and below it the answer.
 - Keep an answer to a short paragraph. Write only what is official: the assistant repeats it as fact.
@@ -18,13 +20,16 @@ PDF, JPG, PNG and TIFF files. Other files must be converted first.
 One batch holds up to 2,000 files or 2 GB, as single files or a whole folder. Keep the Upload page open until the batch has been read and submitted.
 
 ## What does the cross-check do?
-It compares what was read from the scan with the student register and the repository: the USN is in the register, the name, department and batch agree with it, a grade card or marks card names its semester, no copy is filed yet, and the scan was read with at least 88% confidence.
+It compares what was read from the scan with the student register and the repository: the USN is in the register, the name, department and batch agree with it, a grade card or marks card names its semester, no copy is filed yet, and the scan was read with at least 88% confidence. It also notes when somebody entered something else than was read from the scan.
 
 ## What do I do with a file that fails the cross-check?
-Open it under "To check" on the Upload page, compare it with the scan and correct the details. If they are right and a check still fails, someone with the permission "Accept documents that fail the cross-check" can accept it and must give a reason, which the audit log keeps.
+Open it under "To check" on the Upload page, compare it with the scan and correct the details. If they are right and a check still fails, choose "Mark for a second check", write why, and submit it. It then waits on the Approvals page with a mark. Someone with the permission "Accept documents that fail the cross-check" opens it, compares it with the scan and approves or rejects it.
 
 ## How do I approve or reject documents?
 Open the Approvals page, open the document and compare it with its details, then choose Approve or Reject. Rejecting needs a reason, which the uploader sees. You need the approval permission.
+
+## The portal says a document is already in the repository. How do I upload the newer one?
+If it is a corrected or revaluation document, choose "It replaces the older one" and write the reason. Once it is approved everyone sees the new one, and the older one stays under Versions on its page.
 
 ## Why can I not approve my own upload?
 Another person must approve it, unless own approvals are allowed under Settings, Security. A Super Administrator can approve their own upload by picking it, and the audit log records that as an override.
@@ -42,7 +47,7 @@ Ask a Super Administrator to reset it. They give you a temporary password, and y
 Too many wrong passwords or codes were entered. By default five wrong ones lock it for 15 minutes; wait and try again, or ask a Super Administrator to reset your password.
 
 ## How do I add students to the register?
-Open Masters, Student register, and import a CSV file with the USN, name and department of each student. Email, program and batch are optional. Importing adds and updates students and never removes any.
+Open Masters, Student register, and import a CSV file with the USN, name and department of each student. Email, program and batch are optional. The page shows what will be added, changed or refused before anything is saved. Importing never removes a student, and "Take back the last import" undoes a wrong one.
 
 ## How do I add a new user?
 A Super Administrator adds the person on the Users page. It shows a temporary password once, which the person must change at the first sign-in. Nobody can sign up by themselves.
@@ -51,4 +56,4 @@ A Super Administrator adds the person on the Users page. It shows a temporary pa
 The built-in reading handles printed English only. For handwritten or Kannada documents, type the details by hand on the Upload page.
 
 ## How do I take a backup?
-A backup runs every day by itself. To take one now, open Settings and choose "Back up now". You need the storage permission. Keep a copy of the key file dedms.key apart from the backups, because no scan can be opened without it.
+A backup runs every day by itself. To take one now, open Settings and choose "Back up now". You need the storage permission. Keep copies of the key files dedms.key and dedms-backup.key apart from the backups, because nothing in them can be opened without the keys.

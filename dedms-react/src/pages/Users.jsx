@@ -7,7 +7,8 @@ import { useDB } from '../store/store';
 import { useSession } from '../store/session';
 import { api } from '../lib/api';
 import { PERMS, ROLE, ROLES, deptOf, isOn } from '../lib/lookups';
-import { dtm } from '../lib/format';
+import { downloadCsv } from '../lib/csv';
+import { count, dmy, dtm } from '../lib/format';
 
 export default function Users() {
   const db = useDB();
@@ -15,6 +16,9 @@ export default function Users() {
   const toast = useToast();
   const [editing, setEditing] = useState(null);       // { item, isNew }
   const [deleting, setDeleting] = useState(null);
+  const [leaving, setLeaving] = useState(null);       // { user, left }: what somebody who is to be deactivated leaves behind
+  const [review, setReview] = useState(null);         // the access review, once it is opened
+  const [recording, setRecording] = useState(false);
   const [handover, setHandover] = useState(null);     // { email, password }: a temporary password, shown once
   const [users, setUsers] = useState([]);
   const [perms, setPerms] = useState(null);
@@ -52,6 +56,13 @@ export default function Users() {
   const toggle = (u) => change(`/users/${u.id}`, 'PATCH', { active: !u.active }, () => {
     toast(u.active ? `${u.name} can no longer sign in.` : `${u.name} can sign in again.`);
   });
+  const askLeaving = async (u) => {
+    try { setLeaving({ user: u, left: await api(`/users/${u.id}/leaving`) }); } catch (err) { toast(err.message, 'bad'); }
+  };
+  const openReview = async () => { try { setReview(await api('/users/review')); } catch (err) { toast(err.message, 'bad'); } };
+  const reviewDue = review && (!review.last || Date.now() - new Date(review.last.at) > 182 * 864e5);
+  const exportReview = () => downloadCsv('dedms-access-review.csv', ['Name', 'Email', 'Role', 'Department', 'Active', 'Created', 'Last sign-in', 'Uploads, 6 months', 'Approvals, 6 months', 'May do', 'To look at'],
+    review.accounts.map((a) => [a.name, a.email, ROLE[a.role], a.dept || 'All', a.active ? 'yes' : 'no', dmy(a.created), a.lastLogin ? dtm(new Date(a.lastLogin)) : 'never', a.uploads, a.approvals, PERMS.filter(([p]) => a.may.includes(p)).map(([, label]) => label).join('; '), a.flags.join('; ')]));
   const resetPassword = (u) => change(`/users/${u.id}/reset-password`, 'POST', undefined, (answer) => {
     setHandover({ email: u.email, password: answer.temporaryPassword });
   });
@@ -84,7 +95,7 @@ export default function Users() {
                         <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing({ item: u, isNew: false })}>Edit</button>
                         <button type="button" className="btn btn-sm btn-light" onClick={() => resetPassword(u)}>Reset password</button>
                         <button type="button" className="btn btn-sm btn-light" disabled={u.id === me.id}
-                          title={u.id === me.id ? 'You cannot deactivate your own account' : undefined} onClick={() => toggle(u)}>{u.active ? 'Deactivate' : 'Activate'}</button>
+                          title={u.id === me.id ? 'You cannot deactivate your own account' : undefined} onClick={() => (u.active ? askLeaving(u) : toggle(u))}>{u.active ? 'Deactivate' : 'Activate'}</button>
                         <button type="button" className="btn btn-sm btn-outline-danger" disabled={u.id === me.id} onClick={() => setDeleting(u)}>Delete</button>
                       </span>
                     </td>
@@ -93,6 +104,33 @@ export default function Users() {
               </tbody>
             </table>
           </div>
+        </div>
+
+        <div className="card">
+          <div className="card-h"><h2>Access review</h2>
+            {review ? <span className="rowacts"><button type="button" className="btn btn-sm btn-light" onClick={exportReview}><Icon name="download" />Export CSV</button><button type="button" className="btn btn-sm btn-primary" onClick={() => setRecording(true)}>Record this review</button></span>
+              : <button type="button" className="btn btn-sm btn-light" onClick={openReview}>Open</button>}</div>
+          {!review && <div className="card-b"><p className="hint">Twice a year: does everybody who has an account still need it, and may they do no more than their work needs?</p></div>}
+          {review && (
+            <>
+              <div className="card-b"><p className="hint">{review.last ? `Last done on ${dmy(review.last.at)} by ${review.last.by}: ${review.last.detail}` : 'Never done yet.'}{reviewDue && ' It is due.'}</p></div>
+              <div className="tablewrap">
+                <table className="tbl">
+                  <thead><tr><th>Account</th><th>Role</th><th>Last sign-in</th><th className="num">Uploads, 6 months</th><th className="num">Approvals, 6 months</th><th>To look at</th></tr></thead>
+                  <tbody>
+                    {review.accounts.map((a) => (
+                      <tr key={a.id}>
+                        <td><strong>{a.name}</strong><span className="sub">{a.email}{!a.active && ' · deactivated'}</span></td>
+                        <td>{ROLE[a.role]}<span className="sub">{(deptOf(a.dept) || {}).name || 'All departments'}</span></td>
+                        <td className="tnum">{a.lastLogin ? dtm(new Date(a.lastLogin)) : 'Never'}</td><td className="num">{a.uploads}</td><td className="num">{a.approvals}</td>
+                        <td>{a.flags.map((f) => <span key={f} className="badge badge-warn badge-plain">{f}</span>)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="card">
@@ -122,6 +160,18 @@ export default function Users() {
         <FormModal title={editing.isNew ? 'Add user' : 'Edit user · ' + editing.item.name} fields={fields(editing.item)}
           intro={editing.isNew ? 'The person signs in with this email address. You get a temporary password to pass on; they choose their own at first sign-in.' : undefined}
           submit={editing.isNew ? 'Add user' : 'Save changes'} onSubmit={save} onClose={() => setEditing(null)} />
+      )}
+      {leaving && (
+        <FormModal title={`Deactivate ${leaving.user.name}?`} submit="Deactivate" danger onClose={() => setLeaving(null)} onSubmit={() => toggle(leaving.user)}
+          intro={[`${leaving.user.email} is signed out at once and cannot sign in again. What this person did stays in the audit log and on the documents.`,
+            leaving.left.waiting > 0 && `${count(leaving.left.waiting, 'upload')} of theirs still wait for approval: anybody who may approve can decide.`,
+            leaving.left.rejected > 0 && `${count(leaving.left.rejected, 'upload')} of theirs were rejected: somebody else has to scan them again.`,
+            leaving.left.approvers === 0 && 'NOBODY ELSE CAN APPROVE. Give another person an account first.',
+            leaving.left.alerts && 'The system sends its alerts to this address. Choose another one in Settings.'].filter(Boolean).join(' ')} />
+      )}
+      {recording && (
+        <FormModal title="Record this review" submit="Record" onClose={() => setRecording(false)} fields={[{ key: 'note', label: 'What was decided', type: 'textarea', required: true, placeholder: 'e.g. Two accounts deactivated, the rest still needed' }]}
+          onSubmit={async (v) => { const ok = await change('/users/review', 'POST', v, () => toast('The review is recorded in the audit log.', 'ok')); if (ok) openReview(); return ok; }} />
       )}
       {deleting && (
         <FormModal title={`Delete ${deleting.name}?`} intro={`${deleting.email} can no longer sign in. The audit log keeps what this person did. An account that has uploaded or approved documents cannot be deleted, only deactivated.`}

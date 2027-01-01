@@ -6,11 +6,11 @@
    It runs on the college's own server next to Ollama. Scans are held in memory while they are read
    and are never written to disk or sent anywhere else.
 
-   It has no sign-in of its own, so by default it listens on this machine only (127.0.0.1). To listen on the
-   network it needs READER_SECRET, which the portal's backend sends with every request. */
+   It has no sign-in of its own, so it answers only to READER_SECRET, which the portal's backend sends with every
+   request, and by default it listens on this machine only (127.0.0.1). */
 import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { isLocal, number } from './env.js';
+import { number } from './env.js';
 import { AT_ONCE } from './ocr.js';
 import { installedModels, ollamaUrl, version } from './ollama.js';
 import { MODEL, readDocument } from './reader.js';
@@ -20,10 +20,12 @@ const HOST = process.env.HOST || '127.0.0.1';
 const ALLOW_ORIGIN = process.env.ALLOW_ORIGIN || 'http://localhost:5173';      // the portal's address
 const MAX_FILE_MB = number('READER_MAX_FILE_MB', 60, 1);
 const MAX_WAITING = number('READER_MAX_WAITING', 30, 0);                       // each one waiting holds its file in memory
-const SECRET = process.env.READER_SECRET || '';
+const SECRET = (process.env.READER_SECRET || '').trim();
 
-if (!SECRET && !isLocal(HOST)) {
-  console.error(`HOST is ${HOST}, which other machines can reach, but READER_SECRET is not set. Set the same READER_SECRET here and in dedms-server, or use HOST=127.0.0.1.`);
+if (!SECRET) {
+  console.error(`READER_SECRET is not set. Without it any program that reaches this service could use it. Make one:
+  node -p "require('crypto').randomBytes(32).toString('hex')"
+and put the same line READER_SECRET=<that text> into dedms-reader/.env and dedms-server/.env, then start both again.`);
   process.exit(1);
 }
 if (/[:-]cloud$/.test(MODEL)) {
@@ -31,7 +33,7 @@ if (/[:-]cloud$/.test(MODEL)) {
   process.exit(1);
 }
 const digest = (s) => createHash('sha256').update(s).digest();
-const allowed = (req) => !SECRET || timingSafeEqual(digest(req.headers['x-reader-secret'] || ''), digest(SECRET));
+const allowed = (req) => timingSafeEqual(digest(req.headers['x-reader-secret'] || ''), digest(SECRET));
 
 /* A waiting line, so a batch of 2,000 uploads reaches the model a few at a time. */
 let running = 0;
@@ -66,8 +68,8 @@ async function health() {
   try {
     out.ollamaVersion = await version();
     const models = await installedModels();
-    // "gemma4" matches an installed "gemma4:latest"
-    out.modelInstalled = Boolean(MODEL) && models.some((m) => m === MODEL || m === `${MODEL}:latest` || m.split(':')[0] === MODEL);
+    // As Ollama does: "gemma4" is "gemma4:latest" and no other size of it.
+    out.modelInstalled = Boolean(MODEL) && models.some((m) => m === MODEL || m === `${MODEL}:latest`);
     out.ok = out.modelInstalled;
     if (!out.modelInstalled) out.message = `The model "${MODEL}" is not installed in Ollama. Run: ollama pull ${MODEL}`;
   } catch (err) {

@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'nod
 import { promisify } from 'node:util';
 import { now } from './db.js';
 import { PERMS } from './schema.js';
+import { audit } from './util.js';
 
 const scryptAsync = promisify(scrypt);
 const SCRYPT = { N: 65536, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
@@ -41,6 +42,9 @@ export function passwordProblem(password, policy) {
   return '';
 }
 
+/** The same policy in words, for whoever has to choose a password. */
+const passwordRules = ({ minLen, mixed }) => `At least ${minLen} characters${mixed ? ', with an upper-case letter, a lower-case letter, a digit and a symbol' : ''}`;
+
 /** A password to hand to a new user. It satisfies the default policy and must be changed at first sign-in. */
 export function temporaryPassword() {
   const pick = (chars) => chars[randomInt(chars.length)];
@@ -56,8 +60,24 @@ export function permissionsOf(db, role) {
   return Object.fromEntries(PERMS.map((p) => [p, rows.some((r) => r.perm === p && r.allowed === 1)]));
 }
 
+/* ── Emergency account ── */
+const EMERGENCY_HOURS = 12;
+/** A Super Administrator that ends by itself and needs no emailed code. Only for tools/emergency.js, which runs on the server. */
+export async function openEmergency(db, { by, reason }) {
+  const at = now();
+  const until = new Date(Date.now() + EMERGENCY_HOURS * 3600000).toISOString();
+  const email = `emergency-${at.replace(/\D/g, '').slice(0, 14)}@dedms.local`;
+  const password = temporaryPassword();
+  const { lastInsertRowid } = db.run("INSERT INTO users (name, email, role, password_hash, until) VALUES (?, ?, 'super', ?, ?)", `Emergency (${by})`, email, await hashPassword(password), until);
+  audit(db, null, 'Emergency access', { target: `user:${lastInsertRowid}`, detail: `${email} opened by ${by}: ${reason}. Ends ${until}` });
+  return { email, password, until };
+}
+/** May this account be used now? */
+export const isActive = (user) => user.active === 1 && !(user.until && user.until <= now());
+
 /** Does this account have to enter an emailed code as well? Its own switch, or the policy in Settings. */
 export function needsCode(db, user) {
+  if (user.until) return false;                        // the mail server may be what is broken
   const policy = db.setting('security').mfa;
   return user.mfa === 1 || policy === 'all' || (policy === 'staff' && user.role !== 'viewer') || (policy === 'super' && user.role === 'super');
 }
@@ -65,8 +85,9 @@ export function needsCode(db, user) {
 /** The account as the portal may see it: no password hash, no lockout counters. */
 export function publicUser(db, user) {
   return {
-    id: user.id, name: user.name, email: user.email, role: user.role, dept: user.dept, mfa: user.mfa === 1, active: user.active === 1,
+    id: user.id, name: user.name, email: user.email, role: user.role, dept: user.dept, mfa: user.mfa === 1, active: isActive(user),
     mustChangePassword: user.must_change_password === 1, lastLogin: user.last_login, permissions: permissionsOf(db, user.role),
+    ...(user.must_change_password === 1 && { passwordRules: passwordRules(db.setting('security')) }),
   };
 }
 
@@ -75,11 +96,14 @@ export function publicUser(db, user) {
 export function startSession(db, res, user, req, config) {
   const token = randomBytes(32).toString('base64url');
   const at = now();
+  const { expiryDays, sessionMin } = db.setting('security');
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  db.run('DELETE FROM sessions WHERE last_seen < ? OR created_at < ?', ago(sessionMin * 60000), ago(ABSOLUTE_HOURS * 3600000));       // those nobody came back to
   db.run('INSERT INTO sessions (id, user_id, created_at, last_seen, ip) VALUES (?, ?, ?, ?, ?)', sha256(token), user.id, at, at, req.ip || '');
   db.run('UPDATE users SET last_login = ? WHERE id = ?', at, user.id);
   db.run('DELETE FROM login_failures WHERE user_id = ? AND ip = ?', user.id, req.ip || '');
-  const { expiryDays } = db.setting('security');       // an expired password must be replaced before anything else
-  if (expiryDays > 0) db.run('UPDATE users SET must_change_password = 1 WHERE id = ? AND password_changed_at < ?', user.id, new Date(Date.now() - expiryDays * 864e5).toISOString());
+  // An expired password must be replaced before anything else.
+  if (expiryDays > 0) db.run('UPDATE users SET must_change_password = 1 WHERE id = ? AND password_changed_at < ?', user.id, ago(expiryDays * 864e5));
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'strict', secure: config.cookieSecure, path: '/' });
 }
 
@@ -106,8 +130,8 @@ export function loadUser(db) {
     if (!row) return next();
     const idleLimit = db.setting('security').sessionMin * 60000;
     const stale = Date.now() - Date.parse(row.last_seen) > idleLimit || Date.now() - Date.parse(row.created_at) > ABSOLUTE_HOURS * 3600000;
-    if (stale || row.active !== 1) { db.run('DELETE FROM sessions WHERE id = ?', id); return next(); }
-    if (Date.now() - Date.parse(row.last_seen) > 60000) db.run('UPDATE sessions SET last_seen = ? WHERE id = ?', now(), id);
+    if (stale || !isActive(row)) { db.run('DELETE FROM sessions WHERE id = ?', id); return next(); }
+    if (Date.now() - Date.parse(row.last_seen) > 5000) db.run('UPDATE sessions SET last_seen = ? WHERE id = ?', now(), id);
     req.sessionId = id;
     req.user = row;
     req.perms = permissionsOf(db, row.role);
@@ -119,12 +143,15 @@ export function requireUser(req, res, next) {
   next(req.user ? undefined : fail(401, 'Sign in to continue'));
 }
 
-/** Use after requireUser. A user who must change a temporary password can do nothing else first. */
-export const requirePerm = (perm) => (req, res, next) => {
+/** Signed in, and not with a temporary password: that has to be changed before anything else. */
+export function requireReady(req, res, next) {
   if (!req.user) return next(fail(401, 'Sign in to continue'));
-  if (req.user.must_change_password === 1) return next(fail(403, 'Change your temporary password first'));
-  return next(req.perms[perm] ? undefined : fail(403, 'Your account is not allowed to do this'));
-};
+  return next(req.user.must_change_password === 1 ? fail(403, 'Change your temporary password first') : undefined);
+}
+
+export const requirePerm = (perm) => (req, res, next) => requireReady(req, res, (err) => {
+  next(err || (req.perms[perm] ? undefined : fail(403, 'Your account is not allowed to do this')));
+});
 
 /**
  * Requests that change something must carry the header `X-Requested-With: dedms`, which another website
@@ -170,18 +197,35 @@ export function checkCode(db, challenge, code) {
 /* ── Slowing down password guessing ── */
 
 /** At most 20 failed sign-ins from one address in 5 minutes, whatever account they are aimed at. Sign-ins that succeed
-    do not count, because a whole office can share one address. Those still being checked do, so a burst gains nothing. */
+    do not count, because a whole office can share one address. No more than that are checked at once, so a burst gains
+    nothing: the others wait for their turn. */
 export function createLoginThrottle({ limit = 20, minutes = 5 } = {}) {
   const attempts = new Map();               // ip -> timestamps of recent sign-in attempts
-  return (req, res, next) => {
+  const checking = new Map();               // ip -> those of them without an answer yet, as promises
+  return async (req, res, next) => {
     const key = req.ip || 'unknown';
-    const recent = (attempts.get(key) || []).filter((t) => Date.now() - t < minutes * 60000);
+    const inTime = () => (attempts.get(key) || []).filter((t) => Date.now() - t < minutes * 60000);
+    const busy = checking.get(key) || checking.set(key, new Set()).get(key);
+    while (inTime().length >= limit && busy.size) await Promise.race(busy);
+    const recent = inTime();
     if (recent.length >= limit) return next(fail(429, 'Too many sign-in attempts. Wait a few minutes and try again.'));
     const mine = Date.now() + Math.random();           // unique, so that exactly this attempt can be taken back
     recent.push(mine);
     attempts.set(key, recent);
-    res.on('finish', () => { if (res.statusCode < 400) attempts.set(key, (attempts.get(key) || []).filter((t) => t !== mine)); });
-    if (attempts.size > 5000) attempts.clear();
+    const answered = new Promise((ok) => {
+      res.on('close', () => {
+        if (res.writableFinished && res.statusCode < 400) attempts.set(key, (attempts.get(key) || []).filter((t) => t !== mine));
+        busy.delete(answered);
+        if (!busy.size) checking.delete(key);
+        ok();
+      });
+    });
+    busy.add(answered);
+    checking.set(key, busy);
+    if (attempts.size > 5000) {                        // kept small, but an address at the limit stays blocked
+      for (const [ip, times] of attempts) if (times.length < limit || Date.now() - times.at(-1) > minutes * 60000) attempts.delete(ip);
+      attempts.set(key, recent);
+    }
     return next();
   };
 }

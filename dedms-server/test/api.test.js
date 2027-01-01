@@ -1,6 +1,8 @@
 /* Sign-in, users, masters, register, settings and audit log, over HTTP the way the portal uses them. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createLoginThrottle } from '../src/auth.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,7 +11,8 @@ import { PASSWORD, start } from './helper.js';
 test('nothing is available without signing in, except the health check', async (t) => {
   const s = await start(t);
   const b = s.browser();
-  assert.deepEqual((await b.get('/health')).body, { ok: true });                    // not how many students there are
+  const health = await b.get('/health');                                             // which part is in trouble, and not how many students there are
+  assert.deepEqual([health.status, health.body], [503, { ok: false, problems: ['reader'] }]);
   for (const path of ['/me', '/masters', '/students', '/users', '/audit', '/settings', '/permissions']) {
     assert.equal((await b.get(path)).status, 401, path);
   }
@@ -21,11 +24,11 @@ test('the portal and the API tell the browser what it may do with them; HTTPS is
   writeFileSync(path.join(portalDir, 'index.html'), '<!DOCTYPE html><title>DEDMS</title>');
   for (const cookieSecure of [false, true]) {
     const s = await start(t, { portalDir, cookieSecure });
-    for (const [url, status] of [['/', 200], ['/nothing', 404], ['/api/health', 200], ['/api/masters', 401]]) {
+    for (const [url, status] of [['/', 200], ['/nothing.txt', 404], ['/api/me', 401], ['/api/masters', 401]]) {
       const res = await fetch(s.base.replace('/api', url));
       const h = (name) => res.headers.get(name);
       assert.equal(res.status, status, url);
-      if (url === '/nothing') assert.equal(h('content-security-policy'), "default-src 'none'");      // Express's own page, stricter still
+      if (url === '/nothing.txt') assert.equal(h('content-security-policy'), "default-src 'none'");      // Express's own page, stricter still
       else assert.match(h('content-security-policy'), /default-src 'self'.*frame-ancestors 'none'/, url);
       assert.doesNotMatch(h('content-security-policy'), /script-src|unsafe-eval|https?:/, url);
       assert.deepEqual([h('x-frame-options'), h('x-content-type-options'), h('referrer-policy')], ['DENY', 'nosniff', 'no-referrer'], url);
@@ -109,14 +112,15 @@ test('a temporary password must be changed before anything else, and the new one
   s.addUser('new@college.example', 'admin', { mustChange: 1 });
   const b = s.browser();
   assert.equal((await b.signIn('new@college.example')).body.user.mustChangePassword, true);
-  assert.equal((await b.get('/students')).status, 403);
+  for (const p of ['/students', '/masters', '/documents']) assert.equal((await b.get(p)).status, 403, p);
+  assert.equal((await b.get('/me')).status, 200);
 
   const weak = await b.post('/auth/password', { current: PASSWORD, next: 'short' });
   assert.equal(weak.status, 400);
   assert.equal((await b.post('/auth/password', { current: PASSWORD, next: 'alllowercase-123' })).status, 400);
   assert.equal((await b.post('/auth/password', { current: 'wrong', next: 'Brand-New-Pass-7' })).status, 401);
   assert.equal((await b.post('/auth/password', { current: PASSWORD, next: 'Brand-New-Pass-7' })).status, 200);
-  assert.equal((await b.get('/students')).status, 200);
+  for (const p of ['/students', '/masters']) assert.equal((await b.get(p)).status, 200, p);
   assert.equal((await s.browser().signIn('new@college.example', PASSWORD)).status, 401);       // the old one no longer works
   assert.equal((await s.browser().signIn('new@college.example', 'Brand-New-Pass-7')).status, 200);
 });
@@ -224,6 +228,14 @@ test('the student register is imported from CSV, with problems reported line by 
   assert.deepEqual({ added: again.body.added, updated: again.body.updated, total: again.body.total }, { added: 0, updated: 1, total: 3 });
   assert.equal((await b.get('/students/1BM20CS001')).body.name, 'Asha Rao');
 
+  // what the file does not say is kept; twice the same student, and details that the USN contradicts, are pointed out
+  const csv2 = Buffer.from('usn,name,dept,batch\n\n1BM19EC027,Jos\xe9 N\xfa\xf1ez,CS,1999\n1BM19EC027,Somebody Else,EC,2019\n', 'latin1');       // as Excel saves it
+  const odd = (await b.post('/students/import', new Blob([csv2]), { type: 'text/csv' })).body;
+  assert.deepEqual([odd.updated, odd.skipped, odd.problems[0].line, odd.doubtful.map((p) => p.line)], [1, 1, 4, [3]]);
+  assert.match(odd.doubtful[0].reason, /department CS and batch 1999, but the USN says EC, 2019/);
+  assert.deepEqual((await b.get('/students/1BM19EC027')).body, { usn: '1BM19EC027', name: 'José Núñez', email: 'deepa@college.example', dept: 'CS', prog: 'UG', batch: 1999 });
+  await b.post('/students/import', 'usn,name,dept\n1BM19EC027,Deepa Shetty,EC\n', { type: 'text/csv' });
+
   const found = await b.get('/students?q=deepa');
   assert.equal(found.body.total, 1);
   assert.equal((await b.get('/students?dept=CS&batch=2020')).body.total, 1);
@@ -330,4 +342,47 @@ test('too many sign-in attempts from one address are slowed down', async (t) => 
   for (let i = 0; i < 25; i += 1) assert.equal((await b.signIn('office@college.example')).status, 200);       // an office behind one address
   for (let i = 0; i < 20; i += 1) assert.equal((await b.post('/auth/login', { email: `nobody${i}@college.example`, password: 'x' })).status, 401);
   assert.equal((await b.post('/auth/login', { email: 'nobody@college.example', password: 'x' })).status, 429);
+});
+
+test('a whole class may sign in at the same moment from one address, and a burst of guesses gains nothing', async (t) => {
+  const s = await start(t);
+  for (let i = 0; i < 30; i += 1) s.addUser(`p${i}@college.example`, 'viewer');
+  const together = (one) => Promise.all(Array.from({ length: 30 }, (_, i) => one(i).then((r) => r.status)));
+  assert.deepEqual(new Set(await together((i) => s.browser().signIn(`p${i}@college.example`))), new Set([200]));
+  const guesses = await together((i) => s.browser().signIn(`p${i}@college.example`, 'wrong'));
+  assert.deepEqual([guesses.filter((x) => x === 401).length, guesses.filter((x) => x === 429).length], [20, 10]);
+});
+
+test('sessions nobody came back to are removed', async (t) => {
+  const s = await start(t);
+  const id = s.addUser('a@college.example', 'viewer');
+  for (const [name, hours] of [['idle', 11], ['recent', 0]]) s.db.run('INSERT INTO sessions (id, user_id, created_at, last_seen, ip) VALUES (?, ?, ?, ?, ?)', name, id, new Date(Date.now() - 11 * 36e5).toISOString(), new Date(Date.now() - hours * 36e5).toISOString(), '');
+  await s.browser().signIn('a@college.example');
+  assert.deepEqual(s.db.all('SELECT id FROM sessions ORDER BY length(id)').map((r) => r.id.slice(0, 6))[0], 'recent');
+  assert.equal(s.db.get('SELECT COUNT(*) AS n FROM sessions').n, 2);
+});
+
+test('failed sign-ins from many addresses do not wipe out the count of one that is blocked', () => {
+  const throttle = createLoginThrottle({ limit: 3 });
+  /** One sign-in with a wrong password. Answers if it was let through. */
+  const wrong = (ip) => { let refused; const res = Object.assign(new EventEmitter(), { statusCode: 401 }); throttle({ ip }, res, (err) => { refused = err; }); res.emit('close'); return !refused; };
+  assert.deepEqual([1, 2, 3, 4].map(() => wrong('192.0.2.1')), [true, true, true, false]);
+  for (let i = 0; i < 12000; i += 1) assert.ok(wrong(`2001:db8::${i.toString(16)}`));
+  assert.equal(wrong('192.0.2.1'), false);
+});
+
+test('an address of the portal without its # leads to that page; what does not exist is still not found', async (t) => {
+  const portalDir = mkdtempSync(path.join(tmpdir(), 'dedms-portal-'));
+  t.after(() => rmSync(portalDir, { recursive: true, force: true }));
+  writeFileSync(path.join(portalDir, 'index.html'), 'the portal');
+  const s = await start(t, { portalDir });
+  const go = async (p, options) => { const r = await fetch(s.base.replace('/api', p), { redirect: 'manual', ...options }); return [r.status, r.headers.get('location')]; };
+  assert.deepEqual(await go('/search?kw=asha%20rao&dept=CS'), [302, '/#/search?kw=asha%20rao&dept=CS']);
+  assert.deepEqual(await go('/doc/DOC-000001'), [302, '/#/doc/DOC-000001']);
+  assert.deepEqual(await go('//elsewhere/x'), [302, '/#//elsewhere/x']);      // never to another site
+  assert.deepEqual(await go('/'), [200, null]);
+  for (const p of ['/assets/index-old.js', '/api/nothing', '/favicon.ico']) assert.equal((await go(p))[0], 404, p);
+  assert.equal((await go('/search', { method: 'POST' }))[0], 404);
+  rmSync(path.join(portalDir, 'index.html'));
+  assert.equal((await go('/'))[0], 404);               // not built: no endless redirect
 });

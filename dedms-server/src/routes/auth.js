@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import { now } from '../db.js';
 import {
-  checkCode, createLoginThrottle, endSession, hashPassword, needsCode, passwordProblem, publicUser,
+  checkCode, createLoginThrottle, endSession, hashPassword, isActive, needsCode, passwordProblem, publicUser,
   requireUser, sendCode, startSession, verifyPassword,
 } from '../auth.js';
 import { Invalid, audit, email, text } from '../util.js';
@@ -59,7 +59,7 @@ export function authRoutes({ db, config, mailer }) {
     const password = text(req.body.password, 'Password', { max: 200 });
     const user = db.get('SELECT * FROM users WHERE email = ?', address);
 
-    if (!user || user.active !== 1) {
+    if (!user || !isActive(user)) {
       await verifyPassword(password, DUMMY);
       audit(db, req, 'Sign-in failed', { detail: address, user: null });
       throw fail(401, WRONG);

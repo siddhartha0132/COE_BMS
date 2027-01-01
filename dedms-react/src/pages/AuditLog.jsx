@@ -10,13 +10,13 @@ import { downloadCsv } from '../lib/csv';
 import { dtm } from '../lib/format';
 
 const PAGE_SIZE = 20;
-const TONE = { Approve: 'ok', Reject: 'bad', Delete: 'bad', Archive: 'warn', Upload: 'info', 'Edit metadata': 'info', 'Sign-in failed': 'warn', 'Account locked': 'bad', 'Backup failed': 'bad' };
+const TONE = { Approve: 'ok', Reject: 'bad', Delete: 'bad', Archive: 'warn', Upload: 'info', 'Edit metadata': 'info', 'Sign-in failed': 'warn', 'Account locked': 'bad', 'Backup failed': 'bad', 'College-wide': 'warn' };
 const who = (a) => a.name || (a.actor === 'system' ? 'System' : a.actor);      // a deleted account keeps its email here
 
 export default function AuditLog() {
   const { can } = useSession();
   const toast = useToast();
-  const [filter, setFilter] = useState({ user: '', action: '', range: '30' });
+  const [filter, setFilter] = useState({ user: '', action: '', range: '30', about: '' });
   const [page, setPage] = useState(1);
   const change = (key) => (e) => { setFilter((f) => ({ ...f, [key]: e.target.value })); setPage(1); };
 
@@ -24,13 +24,13 @@ export default function AuditLog() {
   const [people, setPeople] = useState([]);
   const [actions, setActions] = useState([]);
   const mayListUsers = can('users');
-  const fetchPage = (p, size) => api('/audit?' + new URLSearchParams({ user: filter.user, action: filter.action, days: filter.range === 'all' ? '' : filter.range, page: p, size }));
+  const fetchPage = (p, size) => api('/audit?' + new URLSearchParams({ about: filter.about, user: filter.user, action: filter.action, days: filter.range === 'all' ? '' : filter.range, page: p, size }));
 
   useEffect(() => {
     let stale = false;                                 // a slower answer to an older filter must not replace this one
     fetchPage(page, PAGE_SIZE).then((r) => { if (!stale) setResult(r); }, (err) => { if (!stale) toast(err.message, 'bad'); });
     return () => { stale = true; };
-  }, [filter, page, toast]);
+  }, [filter, page, toast]);                           // oxlint-disable-line react-hooks/exhaustive-deps -- fetchPage changes only with the filter
   useEffect(() => {
     api('/audit/actions').then(setActions, () => {});
     if (mayListUsers) api('/users').then(setPeople, () => {});
@@ -57,6 +57,10 @@ export default function AuditLog() {
         actions={<button type="button" className="btn btn-primary" onClick={exportCsv}><Icon name="download" />Export CSV</button>} />
 
       <div className="toolbar">
+        <form className="inline" role="search" onSubmit={(e) => { e.preventDefault(); const about = new FormData(e.currentTarget).get('about').trim(); setFilter((f) => ({ ...f, about, ...(about && { range: 'all' }) })); setPage(1); }}>
+          <input name="about" type="search" aria-label="About one student or document" placeholder="USN or DOC-…" style={{ width: 190 }} />
+          <button className="btn btn-light">Find</button>
+        </form>
         <label className="inline">User
           <select value={filter.user} onChange={change('user')}>
             <option value="">Everyone</option>
@@ -67,6 +71,7 @@ export default function AuditLog() {
         <label className="inline">Action
           <select value={filter.action} onChange={change('action')}>
             <option value="">All actions</option>
+            <option value="opened">Viewed, downloaded, printed or asked</option>
             {actions.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
         </label>

@@ -210,11 +210,67 @@ export const MIGRATIONS = [
   );
   CREATE INDEX login_failures_user ON login_failures(user_id, at);
   `,
+
+  /* 5: until now the department of a circular was dropped and the whole college could see it. Somebody has to look at those. */
+  `
+  ALTER TABLE documents ADD COLUMN check_dept INTEGER NOT NULL DEFAULT 0;
+  UPDATE documents SET check_dept = 1 WHERE dept = '';
+  CREATE INDEX documents_check_dept ON documents(id) WHERE check_dept = 1;
+  `,
+
+  /* 6: register imports, with what each one changed, so that a bad one can be taken back */
+  `
+  CREATE TABLE imports (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    dept    TEXT NOT NULL DEFAULT '',                           -- the department the importer was limited to, '' for none
+    added   INTEGER NOT NULL,
+    updated INTEGER NOT NULL
+  );
+  CREATE TABLE import_rows (
+    import INTEGER NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+    usn    TEXT NOT NULL,
+    before TEXT                                                 -- JSON: the student as they were; NULL if the import added them
+  );
+  CREATE INDEX import_rows_import ON import_rows(import);
+  `,
+
+  /* 7: every accepted version of training.md; the newest is the one in use */
+  `
+  CREATE TABLE training (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    at   TEXT NOT NULL,
+    by   TEXT NOT NULL,                                         -- who accepted it, '' for the one installed first
+    text TEXT NOT NULL
+  );
+  `,
+
+  /* 8: newer versions of a document, types that two people approve, and how long each type is kept */
+  `
+  ALTER TABLE documents ADD COLUMN replaces INTEGER;               -- the older version this one is to replace
+  ALTER TABLE documents ADD COLUMN replace_reason TEXT NOT NULL DEFAULT '';
+  ALTER TABLE documents ADD COLUMN replaced_by INTEGER;            -- set when the newer one is approved; this one is then Archived
+  ALTER TABLE documents ADD COLUMN checked_by INTEGER REFERENCES users(id);      -- the first of two people
+  CREATE INDEX documents_replaced ON documents(replaced_by) WHERE replaced_by IS NOT NULL;
+  ALTER TABLE doc_types ADD COLUMN two_people INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE doc_types ADD COLUMN keep_years INTEGER NOT NULL DEFAULT 0;        -- 0 = for ever
+  `,
+
+  /* 9: an emergency account ends by itself */
+  `
+  ALTER TABLE users ADD COLUMN until TEXT;                          -- NULL for everybody else
+  `,
+
+  /* 10: from a version to the ones that replace it */
+  `
+  CREATE INDEX documents_replaces ON documents(replaces) WHERE replaces IS NOT NULL;
+  `,
 ];
 
 /* ── What a new installation starts with. All of it can be changed in the portal afterwards. ── */
 
-export const PERMS = ['search', 'download', 'print', 'upload', 'editmeta', 'approve', 'override', 'reports', 'masters', 'users', 'audit', 'delete', 'storage'];
+export const PERMS = ['search', 'download', 'print', 'upload', 'editmeta', 'approve', 'override', 'wide', 'reports', 'masters', 'users', 'audit', 'delete', 'storage'];
 export const ROLES = ['super', 'admin', 'viewer'];
 const ALLOWED = {
   super: PERMS,                                                 // always everything; enforced in code as well
@@ -226,6 +282,7 @@ export const DEFAULT_SETTINGS = {
   security: { minLen: 10, mixed: true, expiryDays: 90, lockout: 5, lockMinutes: 15, mfa: 'super', sessionMin: 20, selfApproval: false },
   storage: { mode: 'onprem', capacityGB: 500 },
   backup: { time: '23:00', keepDaily: 30, keepMonthly: 12 },
+  alerts: { email: '', diskGB: 10 },
 };
 
 export function seedDefaults(db) {

@@ -2,10 +2,11 @@
    a few documents cannot tell what is missing, how many there are, or when something was uploaded. */
 import { registered, usnParts } from './check.js';
 import { limitedTo } from './routes/documents.js';
+import { Invalid, whole } from './util.js';
 
-const MISSING = /\b(missing|without|lack|lacks|lacking|(not|n['’]t|never)( yet)?( been)? (have|got|uploaded|submitted|filed|scanned|received))\b/i;
-const STUDENTS = /\b(how many|number of|count)\b.*\bstudents\b/i;
-const PAPERS = /\b(document|file|record|card|certificate|circular|sheet)s?\b/i;
+export const MISSING = /\b(missing|without|lack|lacks|lacking|(not|n['’]t|never)( yet)?( been)? (have|got|uploaded|submitted|filed|scanned|received))\b/i;
+export const STUDENTS = /\b(how many|number of|count)\b.*\bstudents\b/i;
+export const PAPERS = /\b(document|file|record|card|certificate|circular|sheet)s?\b/i;
 const PER_SEMESTER = ['GC', 'MC'];                     // as in the portal's lib/students.js
 const SHOWN = 20;
 // The first one named counts, so a follow-up can be put in front of the question it follows.
@@ -38,7 +39,7 @@ export function period(said, today = new Date()) {
 
 const MARKS = /\b(marks?|grades?|results?|[sc]gpa|scored?)\b/i;
 /** "Which batch is 1BF24AI112?": about the student and not about a document. */
-export const asksAboutUsn = (said) => /\b(batch|dept|department|branch|program(me)?|admitted|admission|join(ed)?|graduates?|means?|meaning|decode|who is)\b/i.test(said) && !PAPERS.test(said) && !MARKS.test(said);
+export const asksAboutUsn = (said) => /\b(batch|dept|department|branch|program(me)?|admitted|admission|join(ed)?|graduates?|means?|meaning|decode|who is|matlab|kaun)\b|मतलब|अर्थ|कौन|बैच|विभाग|ಎಂದರೆ|ಅರ್ಥ|ಯಾರು|ಬ್ಯಾಚ್|ವಿಭಾಗ/i.test(said) && !PAPERS.test(said) && !MARKS.test(said);
 /** Batch, department and program of a USN: from the register, or else from the USN itself. Empty if it is not a valid USN. */
 export function aboutUsn(db, req, usn) {
   const student = registered(db, usn, limitedTo(req.user));
@@ -49,6 +50,31 @@ export function aboutUsn(db, req, usn) {
   const years = prog && prog.sems ? `-${String(s.batch + Math.ceil(prog.sems / 2)).slice(-2)}` : '';
   const facts = `batch ${s.batch}${years}, department ${s.dept} (${dept ? dept.name : 'not in Masters'})${prog ? `, ${prog.name}` : ''}`;
   return student ? `${usn} is ${student.name}: ${facts}.` : `${usn} means ${facts}. This is worked out from the USN; the student is not in the register, or not in your department.`;
+}
+
+// Two semesters a year from admission, up to the length of the program: the same rule as on the student's page.
+const DUE = 'MIN(COALESCE(p.sems, 8), MAX(0, (? - s.batch) * 2))';
+const FROM = 'FROM students s LEFT JOIN programs p ON p.code = s.prog';
+
+/** Students without a document of this type: how many should have one, how many have none, and the first `limit` of those. `where` narrows the students. */
+function lacking(db, { where, params, type, sem }, limit) {
+  const each = PER_SEMESTER.includes(type);
+  const due = [[...where, ...(each ? [`${DUE} >= ?`] : [])], [...params, ...(each ? [new Date().getFullYear(), sem] : [])]];
+  const gone = [[...due[0], `NOT EXISTS (SELECT 1 FROM documents d WHERE d.usn = s.usn AND d.type = ? AND d.status IN ('Approved', 'Pending')${each ? ' AND d.sem = ?' : ''})`], [...due[1], type, ...(each ? [sem] : [])]];
+  const all = ([conditions]) => `${FROM} ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}`;
+  const count = (q) => db.get(`SELECT COUNT(*) AS n ${all(q)}`, ...q[1]).n;
+  return { due: count(due), n: count(gone), students: db.all(`SELECT s.usn, s.name, s.dept ${all(gone)} ORDER BY s.usn LIMIT ?`, ...gone[1], limit) };
+}
+
+/** The report of missing documents for one batch: every student, for printing. */
+export function missingReport(db, req, q) {
+  const kind = db.get("SELECT code FROM doc_types WHERE code = ? AND link = 'student'", String(q.type || ''));
+  if (!kind) throw new Invalid('Choose a document that each student has');
+  const batch = whole(q.batch, 'Batch', { min: 1940, max: 2100 });
+  const sem = PER_SEMESTER.includes(kind.code) ? whole(q.sem, 'Semester', { min: 1, max: 20 }) : 0;
+  const dept = limitedTo(req.user) || String(q.dept || '');
+  const { due, students } = lacking(db, { where: ['s.batch = ?', ...(dept ? ['s.dept = ?'] : [])], params: [batch, ...(dept ? [dept] : [])], type: kind.code, sem }, -1);
+  return { due, students };
 }
 
 /** Answers "who is missing what" and "how many students" from the student register. Null if the question is neither.
@@ -73,18 +99,13 @@ export function fromRegister(db, req, wants, said, { dept, type, usn, name }) {
   if (usn) add('s.usn = ?', usn);
   else if (name) add('s.name = ? COLLATE NOCASE', name);
   else if (batch) add('s.batch = ?', batch);
-  const FROM = 'FROM students s LEFT JOIN programs p ON p.code = s.prog';
   const all = () => (where.length ? `WHERE ${where.join(' AND ')}` : '');
+  const everywhere = dept || only ? '' : ' (all departments)';      // so that a department that was not understood is noticed
   const filters = Object.fromEntries(Object.entries({ usn, name: usn ? '' : name, dept: dept || only, batch: usn || name ? 0 : batch, sem, type }).filter(([, v]) => v));
-  const count = () => db.get(`SELECT COUNT(*) AS n ${FROM} ${all()}`, ...params).n;
-  if (!missing) { const n = count(); return reply(`${n} ${n === 1 ? 'student is' : 'students are'} in the register.`, filters); }
+  if (!missing) { const { n } = db.get(`SELECT COUNT(*) AS n ${FROM} ${all()}`, ...params); return reply(`${n} ${n === 1 ? 'student is' : 'students are'} in the register${everywhere}.`, filters); }
 
-  // Two semesters a year from admission, up to the length of the program: the same rule as on the student's page.
-  const DUE = 'MIN(COALESCE(p.sems, 8), MAX(0, (? - s.batch) * 2))';
-  const year = new Date().getFullYear();
-  const FILED = "SELECT d.sem FROM documents d WHERE d.usn = s.usn AND d.type = ? AND d.status IN ('Approved', 'Pending')";
   if (usn || name) {
-    const found = db.all(`SELECT s.usn, s.name, ${DUE} AS due ${FROM} ${all()} LIMIT 6`, year, ...params);
+    const found = db.all(`SELECT s.usn, s.name, ${DUE} AS due ${FROM} ${all()} LIMIT 6`, new Date().getFullYear(), ...params);
     if (!found.length) return reply('That student is not in the register, or not in your department.', filters);
     if (found.length > 1) return reply(`More than one student is called ${found[0].name}: ${found.map((s) => s.usn).join(', ')}${found.length > 5 ? ' and others' : ''}. Ask again with the USN.`, filters);
     const [s] = found;
@@ -95,14 +116,8 @@ export function fromRegister(db, req, wants, said, { dept, type, usn, name }) {
     if (sem > s.due) return reply(`${who} has not completed semester ${sem} yet.`, filters);
     return reply(`${who}: ${gone.length ? `the ${kind.name} is missing for semester ${gone.join(', ')}` : sem ? `the semester ${sem} ${kind.name} is filed` : `no ${kind.name} is missing`}. ${s.due} semesters are completed so far.`, filters);
   }
-  if (PER_SEMESTER.includes(type)) {
-    if (!sem) return reply(`Name the semester too, for example "Which students of the 2022 batch are missing the semester 5 ${kind.name.toLowerCase()}?"`);
-    add(`${DUE} >= ?`, year, sem);
-  }
-  const due = count();
-  if (PER_SEMESTER.includes(type)) add(`NOT EXISTS (${FILED} AND d.sem = ?)`, type, sem); else add(`NOT EXISTS (${FILED})`, type);
-  const n = count();
-  const first = db.all(`SELECT s.usn, s.name ${FROM} ${all()} ORDER BY s.usn LIMIT ${SHOWN}`, ...params);
-  return reply(`${n} of ${due} students ${n === 1 ? 'is' : 'are'} missing the ${sem ? `semester ${sem} ` : ''}${kind.name}. A document waiting for approval is not counted as missing.${
-    n ? `\n${n > SHOWN ? `The first ${SHOWN} by USN:\n` : ''}${first.map((s) => `${s.usn}  ${s.name}`).join('\n')}` : ''}`, filters);
+  if (PER_SEMESTER.includes(type) && !sem) return reply(`Name the semester too, for example "Which students of the 2022 batch are missing the semester 5 ${kind.name.toLowerCase()}?"`);
+  const { due, n, students: first } = lacking(db, { where, params, type, sem }, SHOWN);
+  return { missing: true, ...reply(`${n} of ${due} students${everywhere} ${n === 1 ? 'is' : 'are'} missing the ${sem ? `semester ${sem} ` : ''}${kind.name}. A document waiting for approval is not counted as missing.${
+    n ? `\n${n > SHOWN ? `The first ${SHOWN} by USN:\n` : ''}${first.map((s) => `${s.usn}  ${s.name}`).join('\n')}` : ''}`, filters) };
 }

@@ -3,6 +3,9 @@ import Icon from './Icon';
 import { num } from '../lib/format';
 import { typeOf } from '../lib/lookups';
 
+/** Shown while the portal, or the code of a page, is on its way. index.html holds the same for the time before this file is there. */
+export const Loading = () => <p className="loading" role="status">Loading…</p>;
+
 export function PageHead({ title, sub, actions, crumb }) {
   return (
     <div className="pagehead">

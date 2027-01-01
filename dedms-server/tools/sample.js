@@ -1,6 +1,7 @@
 /* Made-up students and documents, for trying the portal.
      npm run sample -- add 10000      students, with about two documents each (scans, text and details)
      npm run sample -- remove         takes all sample data out again, and nothing else
+   Adding is all or nothing: if it fails or is stopped with Ctrl+C, the database is as it was.
    Refuses to add to a database that holds real records. Every page is stamped as a sample. */
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -105,35 +106,48 @@ async function add(db, files, count) {
     // 0XX is no college's code, so no made-up USN can be a real student's.
     return { usn: `0XX${String(batch).slice(2)}${dept}${String(Math.floor(i / depts.length / 7) + 1).padStart(3, '0')}`, name: `${pick(FIRST)} ${pick(LAST)}`, dept, batch };
   });
-  db.tx(() => {
-    audit(db, null, 'Sample data', { detail: `Added ${count} made-up students and their documents`, user: null });
-    students.forEach((s) => db.run('INSERT OR IGNORE INTO students (usn, name, email, dept, prog, batch, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', s.usn, s.name, s.usn.toLowerCase() + EMAIL, s.dept, 'UG', s.batch, now()));
-  });
-
   const all = [...documents(students, names)];
   for (let i = all.length - 1; i > 0; i -= 1) { const j = Math.floor(random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
   // Spread over last year, oldest first, as if scanned day by day. The newest are still waiting for approval.
   const begin = Date.now() - 365 * 864e5;
-  for (let from = 0; from < all.length; from += 200) {
-    const part = await Promise.all(all.slice(from, from + 200).map(async (d, k) => {
-      const n = from + k;
-      const fmt = ['jpg', 'png', 'tiff'][n % 3];
-      const data = await picture(d.lines, fmt);
-      const uploaded = new Date(begin + (n / all.length) * 365 * 864e5).toISOString();
-      const status = n > all.length * 0.98 ? 'Pending' : n % 211 === 0 ? 'Rejected' : n % 307 === 0 ? 'Archived' : 'Approved';
-      return { text: `SAMPLE - NOT A REAL DOCUMENT\n${d.lines.join('\n')}`, row: {
-        type: d.type, name: d.name || '', usn: d.usn || '', title: d.title || '', dept: d.dept || '', prog: d.prog || '', batch: d.batch || null, sem: d.sem || null, ay: d.ay || '',
-        pages: 1, fmt: fmt.toUpperCase(), size_kb: Math.max(1, Math.round(data.length / 1024)), conf: 88 + (n % 12), xcheck: MARK, status,
-        uploaded_at: uploaded, uploaded_by: owner.id, approved_by: ['Approved', 'Archived'].includes(status) ? owner.id : null, approved_at: ['Approved', 'Archived'].includes(status) ? uploaded : null,
-        reject_reason: status === 'Rejected' ? 'Scan is cut off at the bottom' : '', file: await files.write(data), sha256: createHash('sha256').update(data).digest('hex'), file_name: `sample-${n + 1}.${fmt}`,
-      } };
-    }));
-    db.tx(() => part.forEach(({ row, text }) => {
-      const cols = Object.keys(row);
-      const id = db.run(`INSERT INTO documents (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...Object.values(row)).lastInsertRowid;
-      db.run('INSERT INTO documents_text (rowid, text) VALUES (?, ?)', id, text);
-    }));
-    if (from % 2000 === 0) console.log(`${from + part.length} of ${all.length} documents`);
+  let stopped = false;
+  process.once('SIGINT', () => { stopped = true; });
+  const made = [];                                     // what goes into the database, all at once when every scan is there
+  const written = [];
+  let batch = [];
+  const keep = async (data) => { const name = await files.write(data); written.push(name); return name; };
+  try {
+    for (let from = 0; from < all.length; from += 200) {
+      if (stopped) throw new Error('Stopped');
+      batch = all.slice(from, from + 200).map(async (d, k) => {
+        const n = from + k;
+        const fmt = ['jpg', 'png', 'tiff'][n % 3];
+        const data = await picture(d.lines, fmt);
+        const uploaded = new Date(begin + (n / all.length) * 365 * 864e5).toISOString();
+        const status = n > all.length * 0.98 ? 'Pending' : n % 211 === 0 ? 'Rejected' : n % 307 === 0 ? 'Archived' : 'Approved';
+        return { text: `SAMPLE - NOT A REAL DOCUMENT\n${d.lines.join('\n')}`, row: {
+          type: d.type, name: d.name || '', usn: d.usn || '', title: d.title || '', dept: d.dept || '', prog: d.prog || '', batch: d.batch || null, sem: d.sem || null, ay: d.ay || '',
+          pages: 1, fmt: fmt.toUpperCase(), size_kb: Math.max(1, Math.round(data.length / 1024)), conf: 88 + (n % 12), xcheck: MARK, status,
+          uploaded_at: uploaded, uploaded_by: owner.id, approved_by: ['Approved', 'Archived'].includes(status) ? owner.id : null, approved_at: ['Approved', 'Archived'].includes(status) ? uploaded : null,
+          reject_reason: status === 'Rejected' ? 'Scan is cut off at the bottom' : '', file: await keep(data), sha256: createHash('sha256').update(data).digest('hex'), file_name: `sample-${n + 1}.${fmt}`,
+        } };
+      });
+      made.push(...await Promise.all(batch));
+      if (from % 2000 === 0) console.log(`${made.length} of ${all.length} documents`);
+    }
+    db.tx(() => {
+      audit(db, null, 'Sample data', { detail: `Added ${count} made-up students and their documents`, user: null });
+      students.forEach((s) => db.run('INSERT OR IGNORE INTO students (usn, name, email, dept, prog, batch, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', s.usn, s.name, s.usn.toLowerCase() + EMAIL, s.dept, 'UG', s.batch, now()));
+      made.forEach(({ row, text }) => {
+        const cols = Object.keys(row);
+        const id = db.run(`INSERT INTO documents (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...Object.values(row)).lastInsertRowid;
+        db.run('INSERT INTO documents_text (rowid, text) VALUES (?, ?)', id, text);
+      });
+    });
+  } catch (err) {
+    await Promise.allSettled(batch);                   // the others of the batch may still be writing
+    await Promise.all(written.map((name) => files.remove(name)));
+    throw new Error(`Nothing was added. ${err.message}`, { cause: err });
   }
   console.log(`Added ${count} students and ${all.length} documents.`);
 }

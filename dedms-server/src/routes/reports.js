@@ -1,11 +1,13 @@
 /* Figures for the dashboard and the reports.
      GET /api/dashboard
-     GET /api/reports?days=30      documents counted by department, program, batch and type, and what each user did */
+     GET /api/reports?days=30      documents counted by department, program, batch and type, and what each user did
+     GET /api/reports/missing?dept=&batch=&sem=&type=      the students without that document */
 import { Router } from 'express';
 import { requirePerm } from '../auth.js';
+import { missingReport } from '../register.js';
 import { limitedTo, select, visible } from './documents.js';
 
-export function reportRoutes({ db, changed }) {
+export function reportRoutes({ db, changed, watch }) {
   const router = Router();
   const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString();
   /** Approved and pending documents, as far as this person may see them. */
@@ -29,13 +31,17 @@ export function reportRoutes({ db, changed }) {
         return {
           groups: groups(req, ''), last30: uploads(daysAgo(30), '9'), prev30: uploads(daysAgo(60), daysAgo(30)),
           oldestPending: db.get(`SELECT MIN(uploaded_at) AS t FROM documents d WHERE ${sql} AND status = 'Pending'`, ...params).t,
+          years: db.all(`SELECT ay, COUNT(*) AS n FROM documents d WHERE ${sql} AND status = 'Approved' GROUP BY ay ORDER BY ay DESC`, ...params),
           usedKB: limitedTo(req.user) ? db.get(`SELECT COALESCE(SUM(size_kb), 0) AS n FROM documents d WHERE ${where.join(' AND ')}`, ...seen).n : changed.usedKB(),
         };
       }),
       recent: select(db, `WHERE ${where.join(' AND ')} AND d.status IN ('Approved', 'Pending') ORDER BY d.id DESC LIMIT 6`, ...seen),
       capacityGB: db.setting('storage').capacityGB,
+      alerts: watch.forUser(req.perms),
     });
   });
+
+  router.get('/reports/missing', requirePerm('reports'), (req, res) => res.json(missingReport(db, req, req.query)));
 
   router.get('/reports', requirePerm('reports'), (req, res) => {
     const days = Number(req.query.days) || 0;

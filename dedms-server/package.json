@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Backend for the Digital Examination Document Management System: sign-in, permissions, masters, student register, audit log.",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.16"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
@@ -13,6 +13,9 @@
     "restore": "node --env-file-if-exists=.env src/restore.js",
     "bench": "node tools/bench.js",
     "sample": "node --env-file-if-exists=.env tools/sample.js",
+    "training": "node --env-file-if-exists=.env tools/training.js",
+    "emergency": "node --env-file-if-exists=.env tools/emergency.js",
+    "golden": "node --env-file-if-exists=.env tools/golden.js",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

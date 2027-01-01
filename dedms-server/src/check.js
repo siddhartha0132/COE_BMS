@@ -11,27 +11,19 @@ const PER_SEMESTER = ['GC', 'MC'];
 
 const clean = (s) => String(s || '').toLowerCase().replace(/[^\p{L} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-/** Number of single-letter edits between two strings. */
-function editDistance(a, b) {
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i += 1) {
-    const row = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-    prev = row;
-  }
-  return prev[b.length];
+/** Same person's name, allowing for word order ("Rao Anita"). Not for a misread letter: neighbours in the register may be Ravi and Rani. */
+function sameName(a, b) {
+  const [x, y] = [a, b].map((name) => clean(name).split(' ').sort().join(' '));
+  return x !== '' && x === y;
 }
 
-/** Same person's name, allowing for word order ("Rao Anita") and a letter or two misread. */
-export function sameName(a, b) {
-  const x = clean(a).slice(0, 200);
-  const y = clean(b).slice(0, 200);
-  if (!x || !y) return false;
-  if (x === y || x.split(' ').sort().join(' ') === y.split(' ').sort().join(' ')) return true;
-  return editDistance(x, y) <= 2;
-}
+const READ = { type: 'Document type', name: 'Name', usn: 'USN', sem: 'Semester' };
+/** What was entered differently from what was read on the scan, as sentences. Word order of a name and capitals do not count. */
+export const retyped = (read, entered) => Object.entries(READ).filter(([k]) => entered[k] && (k === 'name' ? !sameName(read[k], entered[k]) : String(read[k] ?? '').toUpperCase() !== String(entered[k]).toUpperCase()))
+  .map(([k, label]) => `${label}: ${read[k] ? `the scan was read as “${read[k]}”` : 'not read from the scan'}, entered as “${entered[k]}”`);
+
+/** A USN inside a sentence. Loose on purpose: whether it is one is for `usnParts`, whose it is for the register. */
+export const USN_IN = /\b\d[A-Z]{2}\d{2}[A-Z]{2,3}\d{2,3}\b/i;
 
 /** What a USN says by itself: 1BF24AI112 was admitted in 2024 to department AI. An S or P before the department marks PG or Ph.D. Null if it is not a USN. */
 export function usnParts(usn) {
@@ -45,8 +37,8 @@ export const registered = (db, usn, only) => db.get("SELECT usn, name, email, de
 
 /** Result: { student, checks: [{ id, ok, text }], ok }. `student` is the register entry with that USN, or null.
     Looks only at what an account limited to the department `only` may know about ('' = no limit). `confidence` is null
-    when no scan is being read, and `self` is the document being edited, which is not a copy of itself. */
-export function crossCheck(db, meta, confidence, only, self = 0) {
+    when no scan is being read, and `self` is the document being edited, which is not a copy of itself, nor is it one of the version it `replaces`. */
+export function crossCheck(db, meta, confidence, only, self = 0, replaces = 0) {
   const checks = [];
   let student = null;
   const type = db.get('SELECT * FROM doc_types WHERE code = ?', String(meta.type || ''));
@@ -67,9 +59,11 @@ export function crossCheck(db, meta, confidence, only, self = 0) {
   }
   if (PER_SEMESTER.includes(type.code) && !Number(meta.sem)) checks.push({ id: 'sem', ok: false, text: 'The semester could not be read' });
   if (forStudent ? usn : title) {
-    const copy = db.get(`SELECT id FROM documents WHERE ${forStudent ? 'usn' : 'title'} = ? AND type = ? AND sem IS ? AND status <> 'Rejected' AND (dept = '' OR ? IN ('', dept)) AND id <> ?`,
-      forStudent ? usn : title, type.code, Number(meta.sem) || null, only, self);
-    checks.push({ id: 'copy', ok: !copy, text: copy ? `This ${type.name.toLowerCase()} is already in the repository` : 'No copy of it in the repository yet' });
+    // Each department may have its own circular called "Valuation camp", and so may the whole college ('*' or '').
+    const place = type.link === 'wide' ? String(meta.dept || '').replace('*', '') : null;
+    const copy = db.get(`SELECT id, status FROM documents WHERE ${forStudent ? 'usn' : 'title'} = ? AND type = ? AND sem IS ? AND status <> 'Rejected' AND (dept = '' OR ? IN ('', dept)) AND dept = COALESCE(?, dept) AND replaced_by IS NULL AND id NOT IN (?, ?)`,
+      forStudent ? usn : title, type.code, Number(meta.sem) || null, only, place, self, replaces);
+    checks.push({ id: 'copy', ok: !copy, text: copy ? `This ${type.name.toLowerCase()} is already in the repository` : 'No copy of it in the repository yet', ...(copy && copy.status === 'Approved' && { doc: `DOC-${String(copy.id).padStart(6, '0')}` }) });
   }
   if (confidence !== null) {
     const sure = confidence >= MIN_CONFIDENCE;

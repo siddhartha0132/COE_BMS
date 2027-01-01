@@ -67,9 +67,11 @@ export function normalise(answer, context) {
 
   const known = (code) => context.departments.some((d) => d.code === code);
   const parts = valid ? usn.match(USN) : null;
-  if (known(answer.department_code)) put('dept', answer.department_code, 'OCR');
+  // Who may see a circular hangs on its department, and a name or USN printed on it may be anybody's. A person chooses it.
+  const wide = type && type.link === 'wide';
+  if (!wide && known(answer.department_code)) put('dept', answer.department_code, 'OCR');
   if (parts) {
-    if (!fields.dept && known(parts[5])) put('dept', parts[5], 'From USN');
+    if (!wide && !fields.dept && known(parts[5])) put('dept', parts[5], 'From USN');
     put('batch', 2000 + Number(parts[3]), 'From USN');
     put('prog', parts[4] === 'S' ? 'PG' : parts[4] === 'P' ? 'PHD' : 'UG', 'From USN');
   }
@@ -96,6 +98,12 @@ export function spelled(read, own) {
   return read.replace(WORD, (word) => (exact.has(word) ? word : known.get(shape(word)) || word));
 }
 
+/** A model doubts itself even when it is right. If the OCR, which reads apart from it, found the same student, type and semester, the surer of the two counts. */
+export function agreed(byModel, byRules) {
+  const same = ['type', 'name', 'usn', 'sem', 'title'].every((k) => String(byModel.fields[k] ?? '').toLowerCase() === String(byRules.fields[k] ?? '').toLowerCase());
+  return same ? { ...byModel, confidence: Math.max(byModel.confidence, byRules.confidence) } : byModel;
+}
+
 let leftOver;                      // what a failed file still has running; the next one waits for it, so failures in a row do not pile up
 
 /**
@@ -115,6 +123,6 @@ export async function readDocument(buffer, context) {
     throw err;
   });
   const text = spelled(read, own);
-  const answer = MODEL ? fromModel : answerFromText(text, confidence, context, tidyUsn);
-  return { ...normalise(answer, context), text, pages, model: MODEL || 'built-in OCR', ms: Date.now() - started };
+  const byRules = normalise(answerFromText(text, confidence, context, tidyUsn), context);
+  return { ...(MODEL ? agreed(normalise(fromModel, context), byRules) : byRules), text, pages, model: MODEL || 'built-in OCR', ms: Date.now() - started };
 }

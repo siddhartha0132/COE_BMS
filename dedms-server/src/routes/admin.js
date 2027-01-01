@@ -1,19 +1,21 @@
 /* Administration: user accounts, what each role may do, system settings, and the audit log.
      GET   /api/users                        POST /api/users              PATCH /api/users/:id
      POST  /api/users/:id/reset-password     DELETE /api/users/:id
+     GET   /api/users/:id/leaving            GET and POST /api/users/review
      GET   /api/permissions                  PUT  /api/permissions/:role/:perm
      GET   /api/settings                     PUT  /api/settings/:key     POST /api/backup
+     GET   /api/status                       what is in order and what is not, for the Settings page
      GET   /api/audit                        GET  /api/audit/actions */
 import { Router } from 'express';
-import { endAllSessions, hashPassword, publicUser, requirePerm, temporaryPassword } from '../auth.js';
+import { endAllSessions, hashPassword, permissionsOf, publicUser, requirePerm, temporaryPassword } from '../auth.js';
 import { PERMS } from '../schema.js';
 import { Invalid, audit, choice, email, flag, paging, text, whole } from '../util.js';
-import { limitedTo, visible } from './documents.js';
+import { idOf, limitedTo, visible } from './documents.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const ROLE_NAME = { super: 'Super Administrator', admin: 'Administrator / Uploader', viewer: 'Viewer' };
 
-export function adminRoutes({ db, backup, changed }) {
+export function adminRoutes({ db, backup, changed, watch, mailer }) {
   const router = Router();
   const userById = (id) => db.get('SELECT * FROM users WHERE id = ?', Number(id)) || (() => { throw fail(404, 'No such user'); })();
   const department = (value) => {
@@ -21,11 +23,44 @@ export function adminRoutes({ db, backup, changed }) {
     if (!db.get('SELECT 1 AS x FROM departments WHERE code = ?', value)) throw new Invalid('That department is not in Masters');
     return value;
   };
-  const otherSupers = (id) => db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'super' AND active = 1 AND id <> ?", id).n;
+  const otherSupers = (id) => db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'super' AND active = 1 AND until IS NULL AND id <> ?", id).n;
 
   /* ── Users ── */
   router.get('/users', requirePerm('users'), (req, res) => {
     res.json(db.all('SELECT * FROM users ORDER BY name').map((u) => publicUser(db, u)));
+  });
+
+  /** Every account, what it may do, and what somebody who reviews them has to look at. */
+  const review = () => {
+    const halfYear = new Date(Date.now() - 182 * 864e5).toISOString();
+    const did = (column, at) => new Map(db.all(`SELECT ${column} AS id, COUNT(*) AS n FROM documents WHERE ${at} >= ? GROUP BY ${column}`, halfYear).map((r) => [r.id, r.n]));
+    const [uploads, approvals] = [did('uploaded_by', 'uploaded_at'), did('approved_by', 'approved_at')];
+    return db.all('SELECT * FROM users ORDER BY name').map((u) => {
+      const { active } = publicUser(db, u);
+      const idle = Math.floor((Date.now() - Date.parse(u.last_login || u.created_at)) / 864e5);
+      const dormant = active && idle >= 90;
+      return {
+        id: u.id, name: u.name, email: u.email, role: u.role, dept: u.dept, active, created: u.created_at, lastLogin: u.last_login,
+        may: PERMS.filter((p) => permissionsOf(db, u.role)[p]), uploads: uploads.get(u.id) || 0, approvals: approvals.get(u.id) || 0,
+        flags: [active && !u.last_login && 'Never signed in', dormant && u.last_login && `Not signed in for ${idle} days`, dormant && u.role === 'super' && 'Dormant, and may do everything'].filter(Boolean),
+      };
+    });
+  };
+  router.get('/users/review', requirePerm('users'), (req, res) => res.json({
+    accounts: review(), last: db.get("SELECT a.at, a.detail, COALESCE(u.name, a.actor) AS by FROM audit a LEFT JOIN users u ON u.id = a.user_id WHERE a.action = 'Access review' ORDER BY a.id DESC LIMIT 1") || null,
+  }));
+  router.post('/users/review', requirePerm('users'), (req, res) => {
+    const note = text(req.body.note, 'What was decided', { max: 1000 });
+    const all = review();
+    audit(db, req, 'Access review', { detail: `${all.length} accounts, ${all.filter((a) => a.flags.length).length} to look at. ${note}` });
+    res.json({ ok: true });
+  });
+  /** What somebody who is about to be deactivated leaves behind. Nothing is assigned to a person, so nothing has to be handed over. */
+  router.get('/users/:id/leaving', requirePerm('users'), (req, res) => {
+    const user = userById(req.params.id);
+    const uploads = (status) => db.get('SELECT COUNT(*) AS n FROM documents WHERE uploaded_by = ? AND status = ?', user.id, status).n;
+    const others = db.all('SELECT role FROM users WHERE active = 1 AND until IS NULL AND id <> ?', user.id);
+    res.json({ waiting: uploads('Pending'), rejected: uploads('Rejected'), approvers: others.filter((u) => permissionsOf(db, u.role).approve).length, alerts: db.setting('alerts').email === user.email.toLowerCase() });
   });
 
   router.post('/users', requirePerm('users'), async (req, res) => {
@@ -84,7 +119,7 @@ export function adminRoutes({ db, backup, changed }) {
     const user = userById(req.params.id);
     if (user.id === req.user.id) throw fail(403, 'You cannot delete your own account');
     if (user.role === 'super' && user.active === 1 && otherSupers(user.id) === 0) throw fail(409, 'This is the only Super Administrator. Make another one first.');
-    if (db.get('SELECT 1 AS x FROM documents WHERE uploaded_by = ? OR approved_by = ? LIMIT 1', user.id, user.id)) throw fail(409, `${user.name} has uploaded or approved documents. Deactivate the account instead.`);
+    if (db.get('SELECT 1 AS x FROM documents WHERE ? IN (uploaded_by, approved_by, checked_by) LIMIT 1', user.id)) throw fail(409, `${user.name} has uploaded or approved documents. Deactivate the account instead.`);
     db.run('DELETE FROM users WHERE id = ?', user.id);
     audit(db, req, 'User change', { target: `user:${user.id}`, detail: `Deleted user ${user.email} (${ROLE_NAME[user.role]})` });
     res.json({ ok: true });
@@ -110,6 +145,7 @@ export function adminRoutes({ db, backup, changed }) {
 
   /* ── Settings ── */
   const SETTINGS = {
+    alerts: (b) => ({ email: b.email ? email(b.email) : '', diskGB: whole(b.diskGB, 'Free disk space', { max: 1000000 }) }),
     security: (b) => ({
       minLen: whole(b.minLen, 'Minimum password length', { min: 8, max: 64 }), mixed: Boolean(flag(b.mixed)),
       expiryDays: whole(b.expiryDays, 'Password expiry', { max: 3650 }), lockout: whole(b.lockout, 'Failed attempts before lock', { min: 3, max: 20 }),
@@ -123,6 +159,7 @@ export function adminRoutes({ db, backup, changed }) {
       return { time: b.time, keepDaily: whole(b.keepDaily, 'Daily backups kept', { min: 1, max: 3650 }), keepMonthly: whole(b.keepMonthly, 'Monthly backups kept', { min: 0, max: 600 }) };
     },
   };
+  router.get('/status', requirePerm('storage'), async (req, res) => res.json({ signals: await watch.signals(), recent: watch.recent(), mail: Boolean(mailer) }));
   router.get('/settings', requirePerm('storage'), (req, res) => {
     res.json({ ...Object.fromEntries(Object.keys(SETTINGS).map((key) => [key, db.setting(key)])), lastBackup: backup.last(), usedKB: changed.usedKB() });
   });
@@ -150,8 +187,16 @@ export function adminRoutes({ db, backup, changed }) {
     const params = [];
     if (req.query.user === 'system') where.push('a.user_id IS NULL');
     else if (req.query.user) { where.push('a.user_id = ?'); params.push(Number(req.query.user) || 0); }
-    if (req.query.action) { where.push('a.action = ?'); params.push(String(req.query.action)); }
+    if (req.query.action === 'opened') where.push("a.action IN ('View', 'Download', 'Print', 'Ask')");
+    else if (req.query.action) { where.push('a.action = ?'); params.push(String(req.query.action)); }
     if (req.query.target) { where.push('a.target = ?'); params.push(String(req.query.target)); }
+    if (req.query.about) {                             // a document, or a student: then every document of theirs, and where the USN itself is named
+      const about = String(req.query.about).trim().toUpperCase();
+      const ids = db.all('SELECT id FROM documents WHERE usn = ? LIMIT 200', about).map((d) => idOf(d.id));
+      // Only a question to the assistant names a document in its details that it is not about or that is not a version of one of these.
+      where.push(`(a.target IN (${[about, ...ids].map(() => '?').join(', ')}) OR instr(upper(a.detail), ?)${ids.length ? ` OR (a.action = 'Ask' AND (${ids.map(() => 'instr(a.detail, ?)').join(' OR ')}))` : ''})`);
+      params.push(about, ...ids, about, ...ids);
+    }
     const days = Number(req.query.days);
     if (days > 0) { where.push('a.at >= ?'); params.push(new Date(Date.now() - days * 864e5).toISOString()); }
     if (limitedTo(req.user)) {                         // what happened to documents it may see, and what else its own people did

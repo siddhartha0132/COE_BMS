@@ -50,8 +50,8 @@ async function pdfText(pdf) {
   return out.join('\n').trim();
 }
 
-/** `rotate()` applies the orientation stored by the scanner. */
-const imagePage = (buffer, n, edge) => fit(sharp(buffer, { page: n - 1, failOn: 'none' }).rotate(), edge);
+/** `rotate()` applies the orientation stored by the scanner. `failOn`: a picture that is cut off is an error when it is read or filed, and is shown as far as it goes in the viewer. */
+const imagePage = (buffer, n, edge, failOn = 'truncated') => fit(sharp(buffer, { page: n - 1, failOn }).rotate(), edge);
 const imagePages = async (buffer) => (await sharp(buffer, { failOn: 'none' }).metadata()).pages || 1;
 
 /** Runs `work` with the file's kind. Refuses anything that is not a PDF, JPG, PNG or TIFF (415) or is damaged (422). */
@@ -67,11 +67,13 @@ async function open(buffer, work) {
 
 /** Page `n` (from 1) as a JPEG. The backend's document viewer uses this too. */
 export const renderPage = (buffer, n, edge) => open(buffer, (kind) => (
-  kind === 'pdf' ? withPdf(buffer, (pdf) => pdfPage(pdf, n, edge)) : imagePage(buffer, n, edge)));
+  kind === 'pdf' ? withPdf(buffer, (pdf) => pdfPage(pdf, n, edge)) : imagePage(buffer, n, edge, 'none')));
 
 /** Returns { kind, pages }. Used by the backend to check an upload. */
-export const inspect = (buffer) => open(buffer, async (kind) => (
-  { kind, pages: kind === 'pdf' ? await withPdf(buffer, (pdf) => pdf.numPages) : await imagePages(buffer) }));
+export const inspect = (buffer) => open(buffer, async (kind) => {
+  if (kind === 'jpg' || kind === 'png') await imagePage(buffer, 1, 200);      // the size is at the front, so a picture that is cut off looks whole until it is drawn
+  return { kind, pages: kind === 'pdf' ? await withPdf(buffer, (pdf) => pdf.numPages) : await imagePages(buffer) };
+});
 
 /** What the bytes really are, whatever the file was named. */
 export function kindOf(buffer) {

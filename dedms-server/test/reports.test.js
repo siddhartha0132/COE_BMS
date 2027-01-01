@@ -9,7 +9,7 @@ async function filed(t) {
   s.db.run("INSERT INTO students VALUES ('1BM20EC001', 'Deepa Shetty', 'deepa@college.example', 'EC', 'UG', 2020, '')");
   const EC = { ...GRADE_CARD, name: 'Deepa Shetty', usn: '1BM20EC001', dept: 'EC' };
   const ids = [];
-  for (const meta of [GRADE_CARD, EC, { type: 'CIR', title: 'Makeup examinations' }]) ids.push((await s.staff.post('/documents', await form(meta))).body.id);
+  for (const meta of [GRADE_CARD, EC, { type: 'CIR', title: 'Makeup examinations', dept: '*' }]) ids.push((await s.staff.post('/documents', await form(meta))).body.id);
   assert.equal((await s.boss.post('/documents/approve', { ids })).body.approved, 3);
   const pending = (await s.staff.post('/documents', await form({ ...EC, sem: 5 }))).body.id;
   return { ...s, cs: ids[0], ec: ids[1], wide: ids[2], pending, limited: await s.as('ec@college.example', 'admin', 'EC') };
@@ -58,6 +58,32 @@ test('an account limited to one department gets reports about that department on
   assert.equal((await s.staff.get('/reports')).body.users.find((u) => u.name === 'viewer').taken, 2);        // deleted documents still count
 });
 
+test('the dashboard tells those who can act about a failed backup, full storage and locked accounts', async (t) => {
+  const s = await withStaff(t);
+  const alerts = async (who) => (await who.get('/dashboard')).body.alerts.map((a) => a.text);
+  assert.deepEqual([await alerts(s.boss), await alerts(s.staff)], [[], []]);
+  const log = (action, detail = '') => s.db.run('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)', new Date().toISOString(), 'x', action, 'x@college.example', detail);
+  log('Backup failed', 'Disk is gone');
+  log('Account locked');
+  await s.staff.post('/documents', await form(GRADE_CARD));
+  s.db.run("UPDATE settings SET value = json_set(value, '$.capacityGB', 0.000001) WHERE key = 'storage'");
+  const [backup, storage, locked, ...more] = await alerts(s.boss);
+  assert.deepEqual([backup, more], ['The last backup failed: Disk is gone', []]);
+  assert.match(storage, /% full/);
+  assert.match(locked, /^1 account was locked/);
+  assert.deepEqual(await alerts(s.staff), [storage]);                                           // may upload, but not see backups or the audit log
+  log('Backup');
+  assert.equal((await alerts(s.boss)).includes(backup), false);
+});
+
+test('the dashboard counts the approved documents of each academic year', async (t) => {
+  const s = await filed(t);
+  s.db.run("UPDATE documents SET ay = '2023-24' WHERE id = ?", Number(s.ec.slice(4)));
+  const years = async (who) => (await who.get('/dashboard')).body.years;
+  assert.deepEqual(await years(s.staff), [{ ay: '2023-24', n: 1 }, { ay: '2022-23', n: 1 }, { ay: '', n: 1 }]);        // the pending one is left out
+  assert.deepEqual(await years(s.limited), [{ ay: '2023-24', n: 1 }, { ay: '', n: 1 }]);
+});
+
 test('storage, the audit log and the register import stay within the department too', async (t) => {
   const s = await filed(t);
   s.db.run("UPDATE role_permissions SET allowed = 1 WHERE role = 'admin' AND perm IN ('audit', 'masters')");
@@ -82,7 +108,7 @@ test('storage, the audit log and the register import stay within the department 
   assert.deepEqual([added, updated, skipped, now], [1, 0, 3, 2]);
   problems.forEach((p) => assert.match(p.reason, /outside your department/));
   assert.deepEqual({ ...s.db.get("SELECT name, dept FROM students WHERE usn = '1BM20CS001'") }, { name: 'Asha Rao', dept: 'CS' });
-  assert.equal((await s.staff.post('/students/import', csv, { type: 'text/csv' })).body.skipped, 0);
+  assert.equal((await s.staff.post('/students/import', csv, { type: 'text/csv' })).body.skipped, 1);            // 1BM20CS001 is in it twice
 });
 
 test('pending figures are only for those who upload or approve, also just after one of them looked', async (t) => {

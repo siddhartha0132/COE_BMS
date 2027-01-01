@@ -39,13 +39,15 @@ const MASTERS = {
   doctypes: {
     path: 'doc-types', label: 'Document types', one: 'document type', list: () => db.docTypes,
     note: 'The built-in reader recognises a type by its name printed on the document. “How to recognise it” notes help only when a reading model is installed.',
-    cols: ['Code', 'Document type', 'Belongs to', 'Status'],
-    row: (x) => [x.code, <strong>{x.name}</strong>, LINK[x.link], <ActiveBadge active={x.active} />],
+    cols: ['Code', 'Document type', 'Belongs to', 'Approved by', 'Kept', 'Status'],
+    row: (x) => [x.code, <strong>{x.name}</strong>, LINK[x.link], x.twoPeople ? 'Two people' : 'One person', x.keepYears ? `${x.keepYears} years` : 'For ever', <ActiveBadge active={x.active} />],
     fields: (x) => [
       { key: 'code', label: 'Code', required: true, value: x.code, readonly: Boolean(x.code), placeholder: 'e.g. TR' },
       { key: 'name', label: 'Document type', required: true, value: x.name, placeholder: 'e.g. Transcript' },
       { key: 'link', label: 'Each document belongs to', type: 'select', value: x.link || 'student', options: options(LINK), hint: 'Decides which metadata fields are asked for at upload.' },
       { key: 'notes', label: 'How to recognise it (optional)', type: 'textarea', value: x.notes, placeholder: 'e.g. The heading says GRADE CARD. The USN is printed after “USN :” near the top left.', hint: 'Given to the reading model, if one is installed.' },
+      { key: 'twoPeople', label: 'Two people must approve it', type: 'check', value: x.twoPeople },
+      { key: 'keepYears', label: 'Keep for how many years', type: 'number', value: x.keepYears || 0, hint: '0 keeps it for ever. Nothing is deleted by itself: what is past its time is listed in Reports › Past retention.' },
     ],
   },
   fields: {

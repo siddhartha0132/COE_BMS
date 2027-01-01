@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import logo from '../assets/img/bmsce_logo.jpg';
 import Icon from '../components/Icon';
 import { useSession } from '../store/session';
@@ -11,9 +11,10 @@ import { api } from '../lib/api';
  *   Step 2: only if the account or the policy in Settings asks for it, a 6-digit code emailed to that address.
  *   Step 3: only with a temporary password, choosing a new one.
  */
-export default function Login() {
+export default function Login({ again = '' }) {       // `again`: the address of whoever was working when the session ended
   const { user, signedIn, signIn, signOut } = useSession();
-  const [email, setEmail] = useState('');
+  const { state } = useLocation();
+  const [email, setEmail] = useState(again);
   const [password, setPassword] = useState('');
   const [awaiting, setAwaiting] = useState(null);     // { challenge, sentTo } while waiting for the emailed code
   const [code, setCode] = useState('');
@@ -21,7 +22,7 @@ export default function Login() {
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (signedIn) return <Navigate to="/" replace />;
+  if (signedIn) return <Navigate to={(state && state.at) || '/'} replace />;
 
   /** Runs one step against the server and shows its message if it refuses. */
   const attempt = async (step) => {
@@ -64,7 +65,7 @@ export default function Login() {
           {messages}
           <input type="hidden" name="username" autoComplete="username" value={user.email} readOnly />
           <div className="fld"><label htmlFor="l_cur">Temporary password</label><input id="l_cur" name="current" type="password" required autoComplete="current-password" autoFocus /></div>
-          <div className="fld"><label htmlFor="l_new">New password</label><input id="l_new" name="next" type="password" required autoComplete="new-password" /></div>
+          <div className="fld"><label htmlFor="l_new">New password</label><input id="l_new" name="next" type="password" required autoComplete="new-password" aria-describedby="l_rules" />{user.passwordRules && <small id="l_rules">{user.passwordRules}</small>}</div>
           <div className="fld"><label htmlFor="l_again">New password again</label><input id="l_again" name="again" type="password" required autoComplete="new-password" /></div>
           <button className="btn btn-primary btn-block" disabled={busy}>Save and continue</button>
           <div className="login-row"><button type="button" className="linkbtn" onClick={() => attempt(async () => { await signOut(); startOver(); })}>Use a different account</button></div>
@@ -94,7 +95,7 @@ export default function Login() {
   } else {
     step = (
       <>
-        <p>Sign in with your email address.</p>
+        <p>{again ? 'Your session has ended. Sign in again to go on where you were; nothing on the page is lost.' : 'Sign in with your email address.'}</p>
         <form key="credentials" onSubmit={onSubmit(submitCredentials)}>
           {messages}
           <div className="fld">

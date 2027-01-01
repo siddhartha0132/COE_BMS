@@ -9,8 +9,8 @@ import { semestersDue } from '../lib/students';
 import { count, dmy, num } from '../lib/format';
 
 const PAGE_SIZE = 15;
-const CORE_FILTERS = ['kw', 'name', 'usn', 'dept', 'prog', 'batch', 'sem', 'type', 'ay', 'from', 'to', 'status'];
-const LABELS = { kw: 'Keyword', name: 'Student name', usn: 'USN', dept: 'Department', prog: 'Program', batch: 'Batch', sem: 'Semester', type: 'Document type', ay: 'Academic year', from: 'Uploaded from', to: 'Uploaded up to', status: 'Status' };
+const CORE_FILTERS = ['kw', 'name', 'usn', 'dept', 'prog', 'batch', 'sem', 'type', 'ay', 'from', 'to', 'status', 'checkDept'];
+const LABELS = { kw: 'Keyword', name: 'Student name', usn: 'USN', dept: 'Department', prog: 'Program', batch: 'Batch', sem: 'Semester', type: 'Document type', ay: 'Academic year', from: 'Uploaded from', to: 'Uploaded up to', status: 'Status', checkDept: 'Department' };
 
 const SORTS = ['type', 'who', 'dept', 'prog', 'batch', 'sem', 'uploaded', 'status'];
 
@@ -103,6 +103,7 @@ export default function Search() {
   const valueOf = (k, v) => {
     if (k === 'dept') return (deptOf(v) || {}).short || v;
     if (k === 'prog') return progShort(v);
+    if (k === 'checkDept') return 'not checked';
     if (k === 'type') return (typeByCode(v) || {}).name || v;
     return v;
   };
@@ -205,8 +206,8 @@ export default function Search() {
                   const due = student ? semestersDue(student) : 0;
                   const have = student ? g.gradeCards.filter((sem) => sem <= due).length : 0;
                   return (
-                    <tr key={g.usn} className="click" tabIndex={0} onClick={() => navigate('/student/' + g.usn)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/student/' + g.usn); }}>
+                    <tr key={g.usn} className="click" tabIndex={0} onClick={() => navigate('/student/' + encodeURIComponent(g.usn))}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate('/student/' + encodeURIComponent(g.usn)); }}>
                       <td><strong>{student ? student.name : g.name}</strong><span className="sub mono">{g.usn}</span></td>
                       <td>{student ? student.email : <span className="muted">not in the register</span>}</td>
                       <td>{(deptOf(g.dept) || {}).short || '–'}</td>
@@ -215,7 +216,7 @@ export default function Search() {
                       <td>
                         {due > 0 ? <>{have} of {due}{have < due && <>{' '}<span className="badge badge-warn badge-plain">{due - have} {staff ? 'missing' : 'not available'}</span></>}</> : '–'}
                       </td>
-                      <td><span className="rowacts"><Link className="btn btn-sm btn-outline" to={'/student/' + g.usn} onClick={(e) => e.stopPropagation()}>Open file</Link></span></td>
+                      <td><span className="rowacts"><Link className="btn btn-sm btn-outline" to={'/student/' + encodeURIComponent(g.usn)} onClick={(e) => e.stopPropagation()}>Open file</Link></span></td>
                     </tr>
                   );
                 })}
