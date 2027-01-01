@@ -362,6 +362,20 @@ test('sessions nobody came back to are removed', async (t) => {
   assert.equal(s.db.get('SELECT COUNT(*) AS n FROM sessions').n, 2);
 });
 
+test('a session ends 12 hours after the sign-in, however old the account is', async (t) => {
+  const s = await start(t);
+  s.addUser('a@college.example', 'viewer');
+  const ago = (hours) => new Date(Date.now() - hours * 36e5).toISOString();
+  s.db.run('UPDATE users SET created_at = ?', ago(48));
+  const b = s.browser();
+  await b.signIn('a@college.example');
+  assert.equal((await b.get('/me')).status, 200);
+  s.db.run('UPDATE sessions SET created_at = ?', ago(11.9));
+  assert.equal((await b.get('/me')).status, 200);
+  s.db.run('UPDATE sessions SET created_at = ?', ago(12.1));
+  assert.equal((await b.get('/me')).status, 401);
+});
+
 test('failed sign-ins from many addresses do not wipe out the count of one that is blocked', () => {
   const throttle = createLoginThrottle({ limit: 3 });
   /** One sign-in with a wrong password. Answers if it was let through. */

@@ -126,10 +126,10 @@ export function loadUser(db) {
     const token = readCookie(req, COOKIE);
     if (!token) return next();
     const id = sha256(token);
-    const row = db.get('SELECT s.created_at, s.last_seen, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?', id);
+    const row = db.get('SELECT u.*, s.created_at AS signed_in, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?', id);
     if (!row) return next();
     const idleLimit = db.setting('security').sessionMin * 60000;
-    const stale = Date.now() - Date.parse(row.last_seen) > idleLimit || Date.now() - Date.parse(row.created_at) > ABSOLUTE_HOURS * 3600000;
+    const stale = Date.now() - Date.parse(row.last_seen) > idleLimit || Date.now() - Date.parse(row.signed_in) > ABSOLUTE_HOURS * 3600000;
     if (stale || !isActive(row)) { db.run('DELETE FROM sessions WHERE id = ?', id); return next(); }
     if (Date.now() - Date.parse(row.last_seen) > 5000) db.run('UPDATE sessions SET last_seen = ? WHERE id = ?', now(), id);
     req.sessionId = id;
